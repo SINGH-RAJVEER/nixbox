@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { MAX_COUNT, parseReport } from "./schema";
 
-// Output of `nixbox telemetry preview`.
+// Output of `nb telemetry preview`.
 const preview = {
 	schema_version: 1,
 	app_version: "0.4.0",

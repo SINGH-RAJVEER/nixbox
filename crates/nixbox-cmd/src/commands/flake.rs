@@ -1,4 +1,4 @@
-//! `nixbox flake` — browse and manage flake modules.
+//! `nb flake` — browse and manage flake modules.
 //!
 //! Searching and inspecting go through the GitHub API via `gh`, so they need
 //! an authenticated `gh auth login`. Adding and removing only touch local
@@ -397,7 +397,7 @@ async fn remove(repo: &str, opts: &ApplyOpts, global: &GlobalArgs) -> Result<Exi
 		.any(|(managed, _)| managed == repo)
 	{
 		bail!(
-			"{repo} is not one of the {} flakes nixbox manages. `nixbox flake list` shows them.",
+			"{repo} is not one of the {} flakes nixbox manages. `nb flake list` shows them.",
 			target_name(scope)
 		);
 	}

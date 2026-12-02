@@ -4,13 +4,13 @@ NixBox can manage a Git or Jujutsu repository for the whole configuration direct
 
 ## Choose the configuration directory
 
-Choose the configuration directory you want to version in GUI Settings, with `nixbox config set config-dir <path>`, or with `NIXBOX_CONFIG_DIR`. By default it is `$XDG_CONFIG_HOME/nixos`, normally `~/.config/nixos`. Keep the main NixOS and Home Manager files inside it. The `/etc/nixos/configuration.nix` fallback and external main-file overrides are not included in a commit of another root. Pending journal entries for such files cause commit to refuse with an error.
+Choose the configuration directory you want to version in GUI Settings, with `nb config set config-dir <path>`, or with `NIXBOX_CONFIG_DIR`. By default it is `$XDG_CONFIG_HOME/nixos`, normally `~/.config/nixos`. Keep the main NixOS and Home Manager files inside it. The `/etc/nixos/configuration.nix` fallback and external main-file overrides are not included in a commit of another root. Pending journal entries for such files cause commit to refuse with an error.
 
 Detection finds the nearest repository. A colocated JJ repository uses JJ controls. Git repositories in parent directories support config-only commits, but unrelated staged files must be unstaged first. JJ commits and pushes in parent repositories are refused; use a dedicated config repository instead. Initialization refuses to nest a new repository inside a detected one.
 
 ## Review and commit
 
-Open the **Version control** tab in the GUI or the **VCS** tab in the TUI. `Ctrl-R` selects the TUI tab, and `Tab` / `Shift-Tab` cycles through it alongside the other tabs. Initialize with Git or colocated JJ if no repository exists. From the CLI, use Git or JJ directly for initialization, inspection, remotes, bookmarks, and pushing. NixBox exposes only `nixbox commit`, with no `vcs` subcommand.
+Open the **Version control** tab in the GUI or the **VCS** tab in the TUI. `Ctrl-R` selects the TUI tab, and `Tab` / `Shift-Tab` cycles through it alongside the other tabs. Initialize with Git or colocated JJ if no repository exists. From the CLI, use Git or JJ directly for initialization, inspection, remotes, bookmarks, and pushing. NixBox exposes only `nb commit`, with no `vcs` subcommand.
 
 Both interactive clients review on refresh and show the changed files with their diff; select a file to narrow the diff. Review it before committing. The proposed message uses an action-specific subject for one operation, or the affected targets and operation count for several, followed by a numbered list in application order. Every applied package install, removal, migration, flake package or module change, and option set or unset appears individually. Repeated and reversed operations stay in the list. Versions, exact flake outputs, and targets are included; option values are omitted from both the message and journal. You can edit the message before approval. Manual-only changes use `nixbox: update configuration` because their operation history is unknown.
 

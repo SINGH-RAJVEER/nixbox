@@ -1,4 +1,4 @@
-//! `nixbox resume` — finish work a previous run left behind.
+//! `nb resume` — finish work a previous run left behind.
 //!
 //! Both front-ends write the same `state.json`, so this picks up an
 //! interrupted rebuild or a queue left by the TUI, and the TUI picks up

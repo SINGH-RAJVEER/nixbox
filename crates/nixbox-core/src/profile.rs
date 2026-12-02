@@ -128,10 +128,10 @@ impl SetupStatus {
 		let target = scope.label();
 		match self {
 			Self::Configuration => {
-				format!("not set up; run `nixbox --target {target} profile setup` to use one")
+				format!("not set up; run `nb --target {target} profile setup` to use one")
 			}
 			Self::NotActivated => format!(
-				"set up but not activated here; run `nixbox --target {target} apply --configuration`"
+				"set up but not activated here; run `nb --target {target} apply --configuration`"
 			),
 			Self::NotOnPath => {
 				"activated, but not on this process's PATH; start a new login session".into()
