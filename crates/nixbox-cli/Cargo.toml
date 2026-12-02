@@ -1,6 +1,6 @@
 [package]
 name = "nixbox-cli"
-default-run = "nixbox-cli"
+default-run = "nb"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -13,18 +13,10 @@ categories.workspace = true
 description = "Command-line package manager for NixOS and Home Manager, with no user interface"
 
 [[bin]]
-name = "nixbox-cli"
-path = "src/main.rs"
-
-[[bin]]
-name = "nixbox"
-path = "src/nixbox.rs"
-
-[[bin]]
 name = "nb"
-path = "src/nb.rs"
+path = "src/main.rs"
 
 [dependencies]
 # Only the command tree: no front-end is passed to it, so neither ratatui nor
 # gpui is ever compiled.
-nixbox-cmd = { path = "../nixbox-cmd", version = "0.5.0" }
+nixbox-cmd = { path = "../nixbox-cmd", version = "0.5.1" }

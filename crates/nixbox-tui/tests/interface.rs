@@ -8,7 +8,7 @@ fn tui_does_not_include_cli_commands_or_interface_switches() {
 		&["--gui"],
 		&["--tui"],
 	] {
-		let output = Command::new(env!("CARGO_BIN_EXE_nixbox-tui"))
+		let output = Command::new(env!("CARGO_BIN_EXE_nixbox"))
 			.args(args)
 			.output()
 			.expect("TUI arguments");

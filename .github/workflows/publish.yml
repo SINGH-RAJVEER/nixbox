@@ -96,22 +96,23 @@ jobs:
 
           cargo build -p nixbox-tui -p nixbox-cli --locked
 
-          test -x target/debug/nixbox-tui
-          test -x target/debug/nixbox-cli
+          test -x target/debug/nixbox
+          test -x target/debug/nb
 
-          target/debug/nixbox-tui --version
-          target/debug/nixbox-cli --version
+          target/debug/nixbox --version
+          target/debug/nb --version
 
-          help="$(target/debug/nixbox-tui --help)"
-          grep -q 'Usage: nixbox-tui' <<<"$help"
-          help="$(target/debug/nixbox-cli --help)"
-          grep -q 'Usage: nixbox-cli' <<<"$help"
+          help="$(target/debug/nixbox --help)"
+          grep -q 'Usage: nixbox' <<<"$help"
+          help="$(target/debug/nb --help)"
+          grep -q 'Usage: nb' <<<"$help"
 
-          if target/debug/nixbox-cli >/dev/null 2>bare.log; then
-            echo "bare nixbox-cli exited successfully" >&2
+          if target/debug/nixbox search firefox >/dev/null 2>&1; then
+            echo "the TUI accepted a CLI subcommand" >&2
             exit 1
           fi
-          grep -q 'This is nixbox-cli' bare.log
+          bare="$(target/debug/nb)"
+          grep -q 'Usage: nb' <<<"$bare"
 
       - name: Check dependency-free GUI launcher
         run: |
