@@ -11,7 +11,7 @@ UPGRADE_REPO = "example/nixbox-upgrade-fixture"
 def upgrade(args: str) -> str:
 	command = (
 		f"env NIXBOX_CONFIG_DIR={UPGRADE_ROOT} XDG_CONFIG_HOME={UPGRADE_SETTINGS} "
-		f"nixbox-cli {args}"
+		f"nb {args}"
 	)
 	return machine.succeed("su -l tester -c " + shlex.quote(command), timeout=600)
 

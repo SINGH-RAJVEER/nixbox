@@ -16,7 +16,7 @@ pub use crate::cli::{Cli, EXIT_FAILURE};
 static PROGRAM: OnceLock<&'static str> = OnceLock::new();
 
 pub(crate) fn program() -> &'static str {
-	PROGRAM.get().copied().unwrap_or("nixbox")
+	PROGRAM.get().copied().unwrap_or("nb")
 }
 
 /// Run CLI commands with explicit arguments, including the executable name.

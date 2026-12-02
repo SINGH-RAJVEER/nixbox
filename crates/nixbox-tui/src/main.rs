@@ -10,7 +10,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
 	version,
 	about = "NixBox terminal UI",
-	after_help = "For CLI commands, install separately:\n  nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli\nThen run: nixbox --help or nb --help"
+	after_help = "For CLI commands, install separately:\n  nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli\nThen run: nb --help"
 )]
 struct Args {
 	#[arg(long, short = 't', value_parser = ["home-manager", "hm", "home", "nixos", "system", "nixos-system"])]
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
 	match result {
 		Ok(()) => ExitCode::SUCCESS,
 		Err(error) => {
-			eprintln!("nixbox-tui: {error:#}");
+			eprintln!("nixbox: {error:#}");
 			ExitCode::FAILURE
 		}
 	}

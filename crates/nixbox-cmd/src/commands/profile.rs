@@ -1,4 +1,4 @@
-//! `nixbox profile` — move a target's packages into an independent profile
+//! `nb profile` — move a target's packages into an independent profile
 //! and back, and inspect or roll back that profile's generations.
 
 use std::process::ExitCode;
