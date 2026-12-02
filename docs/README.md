@@ -11,7 +11,7 @@ The README is the short entry point. These documents describe the behavior that 
 - [User guide](USER_GUIDE.md) covers installation, startup, tabs, controls, settings, package operations, rebuild behavior, and shutdown.
 - [Desktop GUI](GUI.md) covers the default `nixbox` package, its pages, how system rebuilds ask for your password, and its limits.
 - [Terminal applications](TERMINAL_APPS.md) explains separate flake installation of the GUI, TUI, and CLI.
-- [Command line interface](CLI.md) covers the non-interactive subcommands, their flags, the confirmation rules, resuming interrupted work, the nixbox-cli package, and the exit codes.
+- [Command line interface](CLI.md) covers the non-interactive subcommands, their flags, the confirmation rules, resuming interrupted work, the `nb` command from the nixbox-cli package, and the exit codes.
 - [Configuration and stored state](CONFIGURATION.md) lists every setting, default path, environment override, generated file, cache file, and recovery file.
 - [Package search](SEARCH.md) explains catalog creation, revision pinning, invalidation, ranking, live fallback, resource limits, and measured performance.
 - [Managed files and package operations](MANAGED_FILES.md) explains package manifests, automatic imports, external-package scanning, migration, queuing, rebuild selection, cancellation, recovery, and the mutations NixBox performs.

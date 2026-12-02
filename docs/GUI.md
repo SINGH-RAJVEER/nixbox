@@ -1,6 +1,6 @@
 # Desktop GUI
 
-The `nixbox` package installs `nixbox-gui`, a desktop window over the shared NixBox engine. It contains no CLI commands and does not install `nixbox` or `nb`. Its settings and managed files are shared with the independently installed CLI and TUI.
+The `nixbox` package installs `nixbox-gui`, a desktop window over the shared NixBox engine. It contains no CLI commands and does not install the terminal commands `nixbox` or `nb`. Its settings and managed files are shared with the independently installed CLI and TUI.
 
 Open Settings > Terminal applications for step-by-step flake installation commands for the terminal UI and CLI, with a copy button for each command. Nothing is installed automatically. See [Terminal applications](TERMINAL_APPS.md).
 
@@ -81,7 +81,7 @@ Reload discovers hosts and options again. Switching hosts cancels older evaluati
 
 The nixpkgs results list fills the available space below the search box and scrolls through matches. Completed searches replace the displayed rows on the current page; clearing the search removes them.
 
-Installing, removing, migrating, and applying option changes all queue an op. Ops for one target are written and rebuilt together; the other target's ops wait until that rebuild ends. After `nixbox profile setup`, a target's package-only ops update its package profile instead of rebuilding, and the Build page says when the profile is not yet on PATH. This is the same `Session` the TUI uses, so the behavior described in [Managed files and package operations](MANAGED_FILES.md) applies unchanged.
+Installing, removing, migrating, and applying option changes all queue an op. Ops for one target are written and rebuilt together; the other target's ops wait until that rebuild ends. After `nb profile setup`, a target's package-only ops update its package profile instead of rebuilding, and the Build page says when the profile is not yet on PATH. This is the same `Session` the TUI uses, so the behavior described in [Managed files and package operations](MANAGED_FILES.md) applies unchanged.
 
 ## Build progress
 
@@ -160,5 +160,5 @@ A Home Manager rebuild with no standalone `homeConfigurations` output falls back
 ## Limits
 
 - Running the GUI and the TUI at the same time is not supported. Both write `state.json` and the managed files, and nothing coordinates them.
-- `nixbox-gui` only opens the GUI. CLI commands belong to the separately installed `nixbox-cli` package and are invoked as `nixbox`, `nb`, or `nixbox-cli`.
+- `nixbox-gui` only opens the GUI. CLI commands belong to the separately installed `nixbox-cli` package and are invoked as `nb`; the TUI package provides `nixbox`.
 - The GUI is Linux only. On macOS the flake's default package remains the independently installed terminal UI; the GUI Cargo launcher does not fall back to another interface.

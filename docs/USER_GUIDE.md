@@ -2,7 +2,7 @@
 
 ## Before starting
 
-NixBox expects a flake-based configuration and a working `nix` command. By default it treats `~/.config/nixos` as the configuration root, reads `flake.nix` and `flake.lock` there, uses `home.nix` for Home Manager, and prefers a local `configuration.nix` for NixOS. If the configuration root is elsewhere, choose it in GUI Settings, run `nixbox config set config-dir <path>`, or set `NIXBOX_CONFIG_DIR`, which overrides the saved location.
+NixBox expects a flake-based configuration and a working `nix` command. By default it treats `~/.config/nixos` as the configuration root, reads `flake.nix` and `flake.lock` there, uses `home.nix` for Home Manager, and prefers a local `configuration.nix` for NixOS. If the configuration root is elsewhere, choose it in GUI Settings, run `nb config set config-dir <path>`, or set `NIXBOX_CONFIG_DIR`, which overrides the saved location.
 
 The flake browser calls the GitHub API through `gh`. Run this once before using that tab:
 
@@ -12,14 +12,14 @@ gh auth login
 
 NixOS changes run through `sudo nixos-rebuild switch`, so the active terminal must be able to complete the sudo prompt.
 
-This guide covers the separately installed terminal UI, opened with `nixbox-tui`. It does not include CLI subcommands or install `nixbox` or `nb`. The desktop front-end, opened with `nixbox-gui` or the application menu, is described in [Desktop GUI](GUI.md). See [Terminal applications](TERMINAL_APPS.md) to install the TUI or CLI from the flake.
+This guide covers the separately installed terminal UI, opened with `nixbox`. It does not include CLI subcommands or install `nb`. The desktop front-end, opened with `nixbox-gui` or the application menu, is described in [Desktop GUI](GUI.md). See [Terminal applications](TERMINAL_APPS.md) to install the TUI or CLI from the flake.
 
 Both front-ends have NixOS settings pages that name common host-wide options in plain words, a namespace tree over the whole schema, and one search across both. They edit simple settings of the `nixos` host, such as booleans, choices, strings, numbers, and string lists, and apply them as one NixOS rebuild. The host selector never changes the install target. Package-specific options remain editable through the existing Options page. See [NixOS](#nixos) for the terminal tab and [NixOS settings browser](GUI.md#nixos-settings-browser) for the desktop page.
 
 ## Starting NixBox
 
 ```sh
-nixbox-tui
+nixbox
 ```
 
 At startup NixBox performs the following work:
@@ -46,7 +46,7 @@ Press `Enter` on a result to install it for the target selected in settings. If 
 
 The Flakes tab searches GitHub code and repository metadata after a 250 ms input delay, resolves the strongest candidates to their current GitHub revisions, and evaluates those locked revisions with Nix. It keeps repositories that expose derivation packages for the current system or named NixOS or Home Manager modules, and lists flakes with an output named like the query first. Selecting a result loads repository metadata, reads input names from the flake source, and shows every evaluated package and module path plus other top-level output families. Use `PageUp` and `PageDown` to scroll the details.
 
-Press `Enter` to open a picker when the selected flake has multiple installable outputs. Move with the arrow keys or `j` and `k`, press `Enter` on a package or module path to install that exact output, or press `Esc` to close the picker. A flake with one compatible output installs directly. The picker includes every evaluated derivation package under `packages.<current-system>` and modules compatible with the active target. An input that already points at the repository is reused; otherwise a new one is added under a short name such as `zen-browser`, following your root `nixpkgs`. Multiple outputs from the same repository can be installed separately. The command line lists paths with `nixbox flake info <owner/repo>` and installs a specific one with `nixbox flake add <owner/repo> --output '<path>'`.
+Press `Enter` to open a picker when the selected flake has multiple installable outputs. Move with the arrow keys or `j` and `k`, press `Enter` on a package or module path to install that exact output, or press `Esc` to close the picker. A flake with one compatible output installs directly. The picker includes every evaluated derivation package under `packages.<current-system>` and modules compatible with the active target. An input that already points at the repository is reused; otherwise a new one is added under a short name such as `zen-browser`, following your root `nixpkgs`. Multiple outputs from the same repository can be installed separately. The command line lists paths with `nb flake info <owner/repo>` and installs a specific one with `nb flake add <owner/repo> --output '<path>'`.
 
 ### Installed
 

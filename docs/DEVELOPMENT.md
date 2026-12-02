@@ -31,17 +31,17 @@ The root `Cargo.toml` owns the workspace version, Rust edition, shared metadata,
 | Package | Executables | Included interface |
 | --- | --- | --- |
 | `nixbox` | `nixbox-gui` | desktop GUI |
-| `nixbox-tui` | `nixbox-tui` | terminal UI |
-| `nixbox-cli` | `nixbox`, `nb`, `nixbox-cli` | CLI commands |
+| `nixbox-tui` | `nixbox` | terminal UI |
+| `nixbox-cli` | `nb` | CLI commands |
 
 Only `nixbox-cli` depends on `nixbox-cmd`. GUI and TUI start their interfaces directly and depend on `nixbox-core` for engine and session behavior. Their local argument parsers accept interface configuration flags, not CLI subcommands. No package launches another interface or installs another package automatically.
 
-The CLI entry points pass their executable names to `nixbox_cmd::run_from`, preserving help text, completions, and recovery hints. Bare `nixbox` and `nb` request help; neither accepts `--gui` or `--tui`. The GUI Settings page includes copyable flake installation commands for the other interfaces.
+The CLI entry point passes its executable name to `nixbox_cmd::run_from`, preserving help text, completions, and recovery hints. Bare `nb` requests help; it does not accept `--gui` or `--tui`. The GUI Settings page includes copyable flake installation commands for the other interfaces.
 
 Anything the command line needs belongs below the front-end crates, not in them. Two things moved down for this reason, each with a test in `nixbox-tui` pinning it to its former home:
 
-- `nixbox_config::THEMES` holds the theme names `nixbox config set theme` validates against. `theme::tests::the_palettes_match_the_names_the_settings_file_accepts` asserts the palettes and the names agree.
-- `nixbox_core::state` holds `PersistedState` and `InProgress`, the `state.json` format that `nixbox resume` reads. The UI crate re-exports them.
+- `nixbox_config::THEMES` holds the theme names `nb config set theme` validates against. `theme::tests::the_palettes_match_the_names_the_settings_file_accepts` asserts the palettes and the names agree.
+- `nixbox_core::state` holds `PersistedState` and `InProgress`, the `state.json` format that `nb resume` reads. The UI crate re-exports them.
 
 The Nix flake exposes all three as `packages.nixbox`, `packages.nixbox-tui`, and `packages.nixbox-cli`.
 
@@ -190,7 +190,7 @@ just vm-test    # run the automated check
 just vm-clean   # delete the VM's disk image and build result
 ```
 
-The VM logs in as `tester` (password `tester`, passwordless sudo) with NixBox already on `PATH`. Quit QEMU with `Ctrl-a x`. Inside, `~/.config/nixos` is seeded with a git-tracked flake that exposes `nixosConfigurations.nixos` — which is what NixBox rebuilds — and a `configuration.nix` that declares `hello` by hand, so `nixbox scan` and `nixbox migrate` have something to work with. The VM keeps its state in `nixos.qcow2`; delete it for a clean boot.
+The VM logs in as `tester` (password `tester`, passwordless sudo) with NixBox already on `PATH`. Quit QEMU with `Ctrl-a x`. Inside, `~/.config/nixos` is seeded with a git-tracked flake that exposes `nixosConfigurations.nixos` — which is what NixBox rebuilds — and a `configuration.nix` that declares `hello` by hand, so `nb scan` and `nb migrate` have something to work with. The VM keeps its state in `nixos.qcow2`; delete it for a clean boot.
 
 A handful of settings in `vm/guest.nix` are what make the guest usable, and none of them are optional:
 
@@ -221,7 +221,7 @@ Run Clippy from the same toolchain as rustc. A Clippy driver from a different Ru
 Every binary writes tracing output to stderr. Commands and the terminal UI default to the `warn` filter, and the desktop GUI to `error`. Set `RUST_LOG` to increase detail:
 
 ```sh
-RUST_LOG=debug nixbox-tui
+RUST_LOG=debug nixbox
 ```
 
 The current code has limited tracing calls, so the TUI status line and Building tab often contain more operational detail than the debug log.
@@ -241,13 +241,13 @@ CI builds and tests the selected channel on native x86_64 Linux, aarch64 Linux, 
 The repository flake exports:
 
 - `packages.<system>.nixbox`, the desktop GUI, on Linux systems only. Its wrapper also puts the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`, and it installs a desktop entry and icon.
-- `packages.<system>.nixbox-tui` and `packages.<system>.nixbox-cli`.
+- `packages.<system>.nixbox-tui`, which installs the `nixbox` command, and `packages.<system>.nixbox-cli`, which installs `nb`.
 - Explicit `-stable` and `-nightly` variants of every interface package. Unsuffixed names select stable.
 - `packages.<system>.default`, which is `nixbox` on Linux and `nixbox-tui` on macOS.
 - `apps.<system>.default`, an app for each package, and `apps.<system>.nb` for the separately installed CLI on every supported system.
 - `overlays.default`, which adds the same stable and nightly package names, with unsuffixed names selecting stable.
 
-Supported systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`. The GUI package installs only `nixbox-gui`; the TUI only `nixbox-tui`; the CLI installs `nixbox`, `nb`, and `nixbox-cli`. Each executable gets the package's runtime wrapper. The GUI is Linux only, with graphics libraries and a desktop entry. TUI and CLI work on all supported systems. The test VM installs TUI and CLI separately and uses the CLI for scripted commands.
+Supported systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`. The GUI package installs only `nixbox-gui`; the TUI installs `nixbox`; the CLI installs `nb`. Each executable gets the package's runtime wrapper. The GUI is Linux only, with graphics libraries and a desktop entry. TUI and CLI work on all supported systems. The test VM installs TUI and CLI separately and uses the CLI for scripted commands.
 
 Useful checks are:
 
@@ -282,7 +282,7 @@ Do not describe a local commit as pushed. Compare `dev`, `master`, and their rem
 
 ## Release preparation
 
-The flake exposes `nixbox-stable`, `nixbox-tui-stable`, and `nixbox-cli-stable` from the locked `stable-source` input, currently the `source-v0.5.0` snapshot of the `0.5.0` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` build this checkout, currently versioned `0.4.6-nightly.20261025`. Matching app and overlay outputs use the same names. The unsuffixed names select stable, and the default package and app select the stable GUI on Linux. The GUI is unavailable on macOS, where the default remains the stable TUI. VM development and automated VM checks use nightly packages to exercise the checkout.
+The flake exposes `nixbox-stable`, `nixbox-tui-stable`, and `nixbox-cli-stable` from the locked `stable-source` input, currently the `source-v0.5.1` snapshot of the `0.5.1` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` build this checkout, currently versioned `0.4.6-nightly.20261025`. Matching app and overlay outputs use the same names. The unsuffixed names select stable, and the default package and app select the stable GUI on Linux. The GUI is unavailable on macOS, where the default remains the stable TUI. VM development and automated VM checks use nightly packages to exercise the checkout.
 
 Run `nix run .#nixbox-stable` or `nix run .#nixbox-nightly` to choose the GUI channel. Use `nix profile install .#nixbox-cli-nightly` for the nightly CLI. Nightly Cargo GUI launchers select the `nixbox-nightly` output in their exact version tag, so the stable default cannot redirect them to an older GUI.
 
@@ -316,7 +316,7 @@ The `nix` job installs Nix and builds the lightweight `checks.x86_64-linux.build
 
 The `test` job installs Cargo Nextest and Jujutsu 0.45.1 so the repository integration tests run with both Git and Jujutsu available, matching the development shell and Nix package checks.
 
-The `test` job mirrors the local `just ci` gate on the stable toolchain: `cargo fmt --all --check`, `cargo clippy --workspace --exclude nixbox --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --exclude nixbox --locked`, followed by a step that builds `nixbox-tui` and `nixbox-cli` and checks their names, help, and that a bare `nixbox-cli` prints help and fails, and a dependency-free build and argument-forwarding check for the `nixbox-gui` launcher. The separate `gui` job installs the graphics development libraries, then lints and tests `nixbox` with `native` enabled. Both run on pull requests, so a release reports the gates before the merge happens.
+The `test` job mirrors the local `just ci` gate on the stable toolchain: `cargo fmt --all --check`, `cargo clippy --workspace --exclude nixbox --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --exclude nixbox --locked`, followed by a step that builds `nixbox-tui` and `nixbox-cli` and checks that they install `nixbox` and `nb`, report those names in help, reject CLI subcommands in the TUI, and show help for a bare `nb`, and a dependency-free build and argument-forwarding check for the `nixbox-gui` launcher. The separate `gui` job installs the graphics development libraries, then lints and tests `nixbox` with `native` enabled. Both run on pull requests, so a release reports the gates before the merge happens.
 
 The `publish` job declares `needs: [prepare, test, gui, nix]` and runs only on pushes after all checks succeed. It checks the locked workspace, creates the immutable `v<version>` tag, then publishes all seven crates in dependency order. Nightly tags contain a child commit with the generated manifests and lockfile; neither branch is changed by that commit. The Cargo GUI launcher and Nix package therefore use the same version as the published crates. Retry runs verify an existing nightly tag's source parent and version files before resuming publication. Stable tags retain the source commit, and a later push with an already-tagged stable version skips publication. Each branch has a concurrency group that never cancels publication in flight. Already-published crate versions are skipped when retrying a partial publication. Publishing requires the `CARGO_REGISTRY_TOKEN` repository secret.
 
