@@ -41,7 +41,7 @@ Package names use a `BTreeSet`, so duplicates are removed and generated lines so
 
 ## Independent package profiles
 
-`nixbox profile setup` switches one target into profile mode, and `nixbox profile teardown` switches it back. Nothing else changes a target's mode: installs, removals and `apply` keep whatever mode the generated file is in. The mode is the `# nixbox:mode profile` line in the package file. A file without it, including every file written before profile mode existed, is in configuration mode. Keeping the mode in the file rather than in `settings.json` means it travels with the configuration repository to other machines.
+`nb profile setup` switches one target into profile mode, and `nb profile teardown` switches it back. Nothing else changes a target's mode: installs, removals and `apply` keep whatever mode the generated file is in. The mode is the `# nixbox:mode profile` line in the package file. A file without it, including every file written before profile mode existed, is in configuration mode. Keeping the mode in the file rather than in `settings.json` means it travels with the configuration repository to other machines.
 
 In profile mode the package file declares the packages as `nixbox.packages` and builds them into one environment, `nixbox.profile`:
 
@@ -112,7 +112,7 @@ The activation script sets the profile to `nixbox.profile` whenever the profile 
 - `nixos-rebuild --rollback`, the boot menu, and `home-manager` generation switches restore the matching package set.
 - After `nix flake update`, the rebuild moves the profile to the new nixpkgs.
 
-`nixbox profile rollback` and `--to` switch the profile's own generations with `nix-env`. That undo lasts until the next install, `apply`, rebuild or reboot: NixOS runs activation scripts at boot, and so does the Home Manager service when Home Manager runs inside NixOS. Each sets the profile from the generated file again.
+`nb profile rollback` and `--to` switch the profile's own generations with `nix-env`. That undo lasts until the next install, `apply`, rebuild or reboot: NixOS runs activation scripts at boot, and so does the Home Manager service when Home Manager runs inside NixOS. Each sets the profile from the generated file again.
 
 ### PATH and desktop entries
 

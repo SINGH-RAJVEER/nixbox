@@ -2,7 +2,7 @@
 # so it has to expose `nixosConfigurations.nixos`.
 #
 # The `inputs = { ... }` block and an outputs function that binds `inputs`
-# are both load-bearing: `nixbox flake add` needs them to wire a flake in.
+# are both load-bearing: `nb flake add` needs them to wire a flake in.
 # The VM check rewrites the binding to `{ ... }@inputs` to cover that form
 # as well.
 {

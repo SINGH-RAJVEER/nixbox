@@ -1,7 +1,7 @@
 //! Plain-text output helpers.
 //!
 //! Structured data goes to stdout, progress and notes go to stderr, so
-//! `nixbox list | …` stays useful while a rebuild is streaming.
+//! `nb list | …` stays useful while a rebuild is streaming.
 
 use std::fmt::Write as _;
 

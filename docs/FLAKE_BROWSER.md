@@ -11,7 +11,7 @@ gh auth login
 gh auth status
 ```
 
-The Nix package exported by this repository wraps `nixbox` with `gh`, `git`, and `nix` on `PATH`. A Cargo installation relies on those commands already being available.
+The Nix package exported by this repository wraps each installed executable with `gh`, `git`, and `nix` on `PATH`. A Cargo installation relies on those commands already being available.
 
 ## Search pipeline
 
@@ -41,7 +41,7 @@ Search results and details remain in memory only. NixBox does not clone reposito
 
 ## Output installation
 
-In the terminal UI, pressing `Enter` on a flake with multiple compatible outputs opens an output picker. Use the arrow keys or `j` and `k` to select a full output path, `Enter` to install it, or `Esc` to close the picker. A flake with one compatible output installs directly. In the GUI, every installable row in the details panel has its own Install button, whose tooltip shows the full output path. A flake with exactly one compatible output also gets an install button in the panel header. With several, the arrow keys move a highlight through the installable rows and `Enter` installs the highlighted one. The CLI prints discovered paths with `nixbox flake info <owner/repo>` (`available_outputs` and `installable_outputs` with `--json`); install one with `nixbox flake add <owner/repo> --output '<path>'`. The path must be compatible with the active target: packages are available to both targets, `nixosModules` to NixOS, and `homeManagerModules` and `homeModules` to Home Manager. Package paths include the evaluated current system, such as `packages.x86_64-linux.default`.
+In the terminal UI, pressing `Enter` on a flake with multiple compatible outputs opens an output picker. Use the arrow keys or `j` and `k` to select a full output path, `Enter` to install it, or `Esc` to close the picker. A flake with one compatible output installs directly. In the GUI, every installable row in the details panel has its own Install button, whose tooltip shows the full output path. A flake with exactly one compatible output also gets an install button in the panel header. With several, the arrow keys move a highlight through the installable rows and `Enter` installs the highlighted one. The CLI prints discovered paths with `nb flake info <owner/repo>` (`available_outputs` and `installable_outputs` with `--json`); install one with `nb flake add <owner/repo> --output '<path>'`. The path must be compatible with the active target: packages are available to both targets, `nixosModules` to NixOS, and `homeManagerModules` and `homeModules` to Home Manager. Package paths include the evaluated current system, such as `packages.x86_64-linux.default`.
 
 Without `--output`, the CLI retains its automatic choice:
 
@@ -107,7 +107,7 @@ Installing a package that your target entry file already declares, through the s
 
 The Installed tab lists every flake output in the configuration and removes one at a time: see the Installed section of the user guide. The package line is deleted from NixBox's generated module, from your entry file, or from both when both declare it.
 
-`nixbox flake remove <owner>/<repository>` drops all of the repository's lines from the generated module at once.
+`nb flake remove <owner>/<repository>` drops all of the repository's lines from the generated module at once.
 
 Either way, NixBox then removes the root input only when nothing else uses it: the input stays when the flake's outputs mention it, another input `follows` it, or any `.nix` file under the configuration root other than `flake.nix` still references `inputs.<input>`. An input you declared yourself and also use in `home.nix` therefore survives removal of the nixbox-managed copy.
 
@@ -136,7 +136,7 @@ The installer reads the root attribute set of `flake.nix` with a small scanner t
 
 ## Current limitations
 
-- The Flakes tab has no uninstall key. Remove flake outputs from the Installed tab or with `nixbox flake remove`.
+- The Flakes tab has no uninstall key. Remove flake outputs from the Installed tab or with `nb flake remove`.
 - Only flake packages are picked up from your own entry files. Module imports you wrote yourself, such as `inputs.zen-browser.homeModules.twilight`, are not listed, because removing one usually leaves options behind that no longer exist.
 - Only GitHub repositories are discoverable and installable in this tab.
 - Only root `flake.nix` files qualify.
