@@ -2,7 +2,7 @@
 # packages you declared yourself, and the one it adds a single `imports`
 # entry to.
 #
-# `hello` is here so `nixbox scan` has something to find and `nixbox migrate`
+# `hello` is here so `nb scan` has something to find and `nb migrate`
 # has something to move.
 { pkgs, ... }:
 {

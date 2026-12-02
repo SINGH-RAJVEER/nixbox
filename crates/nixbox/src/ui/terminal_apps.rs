@@ -23,13 +23,13 @@ pub(super) fn render(cx: &mut Context<NixboxApp>) -> AnyElement {
 			"tui",
 			"Terminal UI",
 			"nix profile add github:SINGH-RAJVEER/nixbox#nixbox-tui",
-			"Then run nixbox-tui.",
+			"Then run nixbox.",
 		),
 		(
 			"cli",
 			"Command line",
 			"nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli",
-			"Then run nixbox --help or nb --help. Only this package provides nixbox and nb.",
+			"Then run nb. Only this package provides the CLI.",
 		),
 	] {
 		let control = v_flex().gap_1().child(

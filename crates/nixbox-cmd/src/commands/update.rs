@@ -1,4 +1,4 @@
-//! `nixbox update` — update every flake input and rebuild the whole system.
+//! `nb update` — update every flake input and rebuild the whole system.
 //!
 //! Runs `nix flake update` on the configuration, switches NixOS, and then
 //! switches a standalone Home Manager configuration if the flake has one.

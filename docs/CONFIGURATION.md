@@ -38,9 +38,9 @@ The complete shape is:
 | `target` | `nixos-system` | Scope for new package and flake installs. Valid values are `home-manager` and `nixos-system`. |
 | `theme` | `default` | Active color palette. Valid built-in names are `default`, `dracula`, `gruvbox`, `nord`, `catppuccin`, and `monokai`. An unknown value displays the default theme until another theme is selected. |
 | `input_mode` | `vim` | Text editing behavior. Valid values are `vim` and `normal`. |
-| `tab_labels` | `icons-and-names` | What the desktop GUI's navigation tabs show. Valid values are `icons`, `icons-and-names`, and `names`. `nixbox config set tab-labels` accepts the same values. |
-| `close_button` | `true` | Whether the desktop GUI shows a GTK-style close button at the top right. `nixbox config set close-button` accepts `true` or `false`. |
-| `dendritic_detection` | `true` | Detect supported flake-parts/import-tree configurations and use their native modules and output pickers. The GUI's Detect dendritic configurations switch and `nixbox config set dendritic-detection true` or `false` control it. Off uses conventional file placement; dendritic writes and rebuilds require enabling detection again. |
+| `tab_labels` | `icons-and-names` | What the desktop GUI's navigation tabs show. Valid values are `icons`, `icons-and-names`, and `names`. `nb config set tab-labels` accepts the same values. |
+| `close_button` | `true` | Whether the desktop GUI shows a GTK-style close button at the top right. `nb config set close-button` accepts `true` or `false`. |
+| `dendritic_detection` | `true` | Detect supported flake-parts/import-tree configurations and use their native modules and output pickers. The GUI's Detect dendritic configurations switch and `nb config set dendritic-detection true` or `false` control it. Off uses conventional file placement; dendritic writes and rebuilds require enabling detection again. |
 | `telemetry.enabled` | `false` | Saved telemetry consent. Missing fields on upgrades stay disabled. The shared recipient is `https://telemetry.rajveer.tech/v1/telemetry`. |
 | `telemetry.consent_version` | `0` | Version of the disclosed collection contract. A saved enablement is valid only for the current version, `3`, which discloses the selected recipient. |
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
@@ -57,13 +57,13 @@ The optional `nixos_host`, `home_user`, and `home_configuration` fields default 
 
 The consent foundation honors `NIXBOX_NO_TELEMETRY=1` and `DO_NOT_TRACK=1` as disabling overrides. Environment variables cannot enable collection. Debug and test builds, a present `CI` variable, and a present `NIXBOX_VM_BUILD` variable suppress delivery. These overrides leave saved consent unchanged.
 
-GUI Settings, TUI Settings > Usage data, and `nixbox config set telemetry-enabled true|false` share the consent function. `nixbox telemetry status` shows saved consent, effective status, disclosure, and recipient. `nixbox telemetry preview` prints a synthetic example without collecting or sending anything. All interfaces use the fixed HTTPS recipient `https://telemetry.rajveer.tech/v1/telemetry`; it has no runtime environment override. Collection requires explicit saved consent and remains suppressed in debug, CI, and VM builds. Consent from versions 1 to 3 needs renewal because it did not disclose this recipient. The collector and optional Axum receiver are implemented and verified against controlled local receivers. See the [telemetry implementation plan](TELEMETRY_PLAN.md) for the allowed fields, Docker/Nginx deployment, and remaining public-service checks.
+GUI Settings, TUI Settings > Usage data, and `nb config set telemetry-enabled true|false` share the consent function. `nb telemetry status` shows saved consent, effective status, disclosure, and recipient. `nb telemetry preview` prints a synthetic example without collecting or sending anything. All interfaces use the fixed HTTPS recipient `https://telemetry.rajveer.tech/v1/telemetry`; it has no runtime environment override. Collection requires explicit saved consent and remains suppressed in debug, CI, and VM builds. Consent from versions 1 to 3 needs renewal because it did not disclose this recipient. The collector and optional Axum receiver are implemented and verified against controlled local receivers. See the [telemetry implementation plan](TELEMETRY_PLAN.md) for the allowed fields, Docker/Nginx deployment, and remaining public-service checks.
 
 ## Configuration root
 
 NixBox detects the supported import-tree/flake-parts layout under this root. Named NixOS outputs and their directly attached Home Manager users are discovered from classed modules. `nixos_host` and `home_user` select a target; a unique host/user is selected automatically. Multiple hosts require an explicit host, and Home Manager writes require an explicit user when several are attached. New generated flake-parts modules live under the import-tree with a separate directory for each host/user. Existing root-level dendritic managed files retain their placement until explicit migration. `home_configuration` selects a standalone Home Manager output and clears the host selection. GUI/TUI Settings > Configuration lists discovered targets. Conventional main-file settings continue to describe conventional configurations. See [Dendritic support](DENDRITIC_PLAN.md).
 
-The configuration root is, in order: `NIXBOX_CONFIG_DIR` when it is set, then the saved `config_dir` setting, then `$XDG_CONFIG_HOME/nixos`, normally `~/.config/nixos`. Change the saved location in GUI Settings or with `nixbox config set config-dir <path>`; an empty value returns to the default.
+The configuration root is, in order: `NIXBOX_CONFIG_DIR` when it is set, then the saved `config_dir` setting, then `$XDG_CONFIG_HOME/nixos`, normally `~/.config/nixos`. Change the saved location in GUI Settings or with `nb config set config-dir <path>`; an empty value returns to the default.
 
 The configuration root determines these paths:
 
@@ -84,7 +84,7 @@ Older `nixbox-home-flakes.nix` and `nixbox-system-flakes.nix` files are [merged 
 
 `NIXBOX_CONFIG_DIR` does not move `settings.json`, `state.json`, or the package catalog cache.
 
-For host-side VM development, `NIXBOX_VM_BUILD=<absolute-output-link>` replaces rebuilds with `nix build <root>#nixosConfigurations.nixos.config.system.build.vm --out-link <absolute-output-link>`. It applies to both targets and recovery, builds without sudo, and leaves activation to a later VM boot. A target in package-profile mode gets the same VM build: package changes do not touch the host's package profile, and `nixbox profile rollback` refuses to run. The `just vm-gui`, `just vm-tui`, and `just vm-cli` recipes set it together with isolated XDG directories. See [Development](DEVELOPMENT.md#testing-in-a-vm) for launch and boot commands.
+For host-side VM development, `NIXBOX_VM_BUILD=<absolute-output-link>` replaces rebuilds with `nix build <root>#nixosConfigurations.nixos.config.system.build.vm --out-link <absolute-output-link>`. It applies to both targets and recovery, builds without sudo, and leaves activation to a later VM boot. A target in package-profile mode gets the same VM build: package changes do not touch the host's package profile, and `nb profile rollback` refuses to run. The `just vm-gui`, `just vm-tui`, and `just vm-cli` recipes set it together with isolated XDG directories. See [Development](DEVELOPMENT.md#testing-in-a-vm) for launch and boot commands.
 
 ## Version control journal
 
@@ -104,9 +104,9 @@ NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally 
 
 When state becomes empty, NixBox removes the file. Load and save failures are intentionally non-fatal. A malformed state file is ignored, so it may need manual inspection if expected recovery does not happen.
 
-Every front-end reads and writes this one file. Starting the TUI restores whatever it holds, and `nixbox resume` does the same from the command line: it re-runs an interrupted rebuild and applies a queued batch one target at a time. `nixbox resume --dry-run` prints the contents without acting on them, and `nixbox resume --discard` clears the file.
+Every front-end reads and writes this one file. Starting the TUI restores whatever it holds, and `nb resume` does the same from the command line: it re-runs an interrupted rebuild and applies a queued batch one target at a time. `nb resume --dry-run` prints the contents without acting on them, and `nb resume --discard` clears the file.
 
-The format is defined by `nixbox-core`, not by the UI crate, so `nixbox-cli` reads the same file.
+The format is defined by `nixbox-core`, not by the UI crate, so `nb` reads the same file.
 
 ## Generated Nix files
 

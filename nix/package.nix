@@ -11,7 +11,13 @@ let
 	inherit (pkgs) lib;
 	craneLib = crane.mkLib pkgs;
 	gui = package == "nixbox";
-	binary = if gui then "nixbox-gui" else package;
+	binary =
+		if gui then
+			"nixbox-gui"
+		else if package == "nixbox-tui" then
+			"nixbox"
+		else
+			"nb";
 	workspace = (builtins.fromTOML (builtins.readFile (source + "/Cargo.toml"))).workspace;
 	inherit (workspace.package) version;
 	crates = map builtins.baseNameOf workspace.members;
@@ -154,7 +160,7 @@ craneLib.buildPackage (
 		nativeBuildInputs =
 			commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ] ++ lib.optional gui pkgs.desktop-file-utils;
 		postInstall = ''
-					for executable in ${binary}${lib.optionalString (package == "nixbox-cli") " nixbox nb"}; do
+					for executable in ${binary}; do
 						wrapProgram "$out/bin/$executable" \
 							--prefix PATH : ${
 						lib.makeBinPath [

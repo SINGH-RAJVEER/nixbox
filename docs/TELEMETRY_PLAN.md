@@ -79,12 +79,12 @@ GUI Settings has a "Share basic usage data" row and an offline "Copy example rep
 Extend the existing CLI configuration interface:
 
 ```bash
-nixbox config set telemetry-enabled true
-nixbox config set telemetry-enabled false
-nixbox config get telemetry-enabled
+nb config set telemetry-enabled true
+nb config set telemetry-enabled false
+nb config get telemetry-enabled
 ```
 
-`set` accepts only `true` or `false` and calls the shared consent mutation function. An explicit enable command records consent without another prompt. `get` and `config show` expose the saved choice. Add `nixbox telemetry status` to show the effective choice and disabling reason, with `--json` support. Add `nixbox telemetry preview` to print a synthetic report through the real serializer, even while disabled. Neither command collects data or contacts the receiver. Include the same explanation and example in GUI/TUI settings so those users do not need the separate CLI installed.
+`set` accepts only `true` or `false` and calls the shared consent mutation function. An explicit enable command records consent without another prompt. `get` and `config show` expose the saved choice. Add `nb telemetry status` to show the effective choice and disabling reason, with `--json` support. Add `nb telemetry preview` to print a synthetic report through the real serializer, even while disabled. Neither command collects data or contacts the receiver. Include the same explanation and example in GUI/TUI settings so those users do not need the separate CLI installed.
 
 ## Delivery and receiver
 
@@ -114,7 +114,7 @@ devenv shell -- cargo run -p nixbox-core --features telemetry-receiver --example
 
 By default it binds `127.0.0.1:8787` and creates a private `nixbox-telemetry.sqlite3` database in the working directory. Set `NIXBOX_TELEMETRY_BIND` and `NIXBOX_TELEMETRY_DATABASE` in the receiver process to change these. Its parent database directory must already exist. Production builds use `cargo build -p nixbox-core --features telemetry-receiver --example telemetry-receiver --release`; the executable is `target/release/examples/telemetry-receiver`.
 
-`POST /v1/telemetry` accepts the schema shown by `nixbox telemetry preview`; `GET /health` returns 204. Accepted reports return 204, malformed or unsupported reports 400, bodies exceeding 8 KiB 413, and the global rate limit 429. Capacity or storage failures return 503. Errors never echo report content. The receiver permits 600 requests per minute, 32 concurrent HTTP requests, eight queued/running database writes, and at most 4,096 aggregate groups per UTC day. HTTP handling has a five-second deadline. These limits use no client addresses or persistent rate-limit records.
+`POST /v1/telemetry` accepts the schema shown by `nb telemetry preview`; `GET /health` returns 204. Accepted reports return 204, malformed or unsupported reports 400, bodies exceeding 8 KiB 413, and the global rate limit 429. Capacity or storage failures return 503. Errors never echo report content. The receiver permits 600 requests per minute, 32 concurrent HTTP requests, eight queued/running database writes, and at most 4,096 aggregate groups per UTC day. HTTP handling has a five-second deadline. These limits use no client addresses or persistent rate-limit records.
 
 `daily_counts` groups by UTC day, release, interface, OS, architecture, and the typed observation. Repeated reports increment `total`; an individual total saturates at one trillion. The receiver retains the current UTC day plus the preceding 89 days. Cleanup runs on startup, ingestion, and every minute while idle, so expiry may lag the UTC day boundary by up to one minute. SQLite uses secure deletion and a delete journal. No public dashboard or query endpoint exposes the database; maintainers query it locally.
 
@@ -143,12 +143,12 @@ Verify the public service after initialization:
 
 ```bash
 curl --fail --head https://nixb.duckdns.org:58443/health
-nixbox telemetry preview > /tmp/nixbox-example.json
+nb telemetry preview > /tmp/nixbox-example.json
 curl --fail --include -H 'Content-Type: application/json' --data-binary @/tmp/nixbox-example.json https://nixb.duckdns.org:58443/v1/telemetry
 ./manage.sh status
 ```
 
-Both HTTP requests should return 204. The second request deliberately adds synthetic counts to the receiver. It is a maintainer deployment check and does not enable collection on an installation. Release users enable it separately in Settings or with `nixbox config set telemetry-enabled true` after reviewing the disclosure.
+Both HTTP requests should return 204. The second request deliberately adds synthetic counts to the receiver. It is a maintainer deployment check and does not enable collection on an installation. Release users enable it separately in Settings or with `nb config set telemetry-enabled true` after reviewing the disclosure.
 
 Install the supplied renewal timer after the initial certificate succeeds:
 
