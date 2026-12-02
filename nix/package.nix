@@ -11,13 +11,14 @@ let
 	inherit (pkgs) lib;
 	craneLib = crane.mkLib pkgs;
 	gui = package == "nixbox";
-	binary =
+	# The stable channel builds an older source snapshot whose binaries have
+	# other names, so the installed commands come from that source's manifest.
+	binaries =
 		if gui then
-			"nixbox-gui"
-		else if package == "nixbox-tui" then
-			"nixbox"
+			[ "nixbox-gui" ]
 		else
-			"nb";
+			map (bin: bin.name) (builtins.fromTOML (builtins.readFile (source + "/crates/${package}/Cargo.toml"))).bin;
+	binary = lib.head binaries;
 	workspace = (builtins.fromTOML (builtins.readFile (source + "/Cargo.toml"))).workspace;
 	inherit (workspace.package) version;
 	crates = map builtins.baseNameOf workspace.members;
@@ -160,7 +161,7 @@ craneLib.buildPackage (
 		nativeBuildInputs =
 			commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ] ++ lib.optional gui pkgs.desktop-file-utils;
 		postInstall = ''
-					for executable in ${binary}; do
+					for executable in ${toString binaries}; do
 						wrapProgram "$out/bin/$executable" \
 							--prefix PATH : ${
 						lib.makeBinPath [
