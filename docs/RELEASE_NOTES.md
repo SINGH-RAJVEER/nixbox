@@ -4,6 +4,8 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 ## Unreleased
 
+- [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) lists the current nightly build and its exact installation tag.
+
 ## 0.5.1 - 2026-12-02
 
 - The terminal UI now installs as the `nixbox` command, and the CLI now installs only as `nb`. `nixbox-tui` and `nixbox-cli` are no longer installed commands, so typing `nixbox` opens the TUI and CLI commands run under `nb`. The desktop package still installs `nixbox-gui`.
