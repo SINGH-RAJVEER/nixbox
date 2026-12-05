@@ -1,15 +1,8 @@
-- setup testing and compiling pipleine using watchexec and nextest
-- package options panel: Enter on an Installed row opens its module options, fetched from the user's flake and editable
-	- [x] settings file paths in `nixbox-config` and `SettingsManifest` render/parse in `nixbox-nix`
-	- [x] option fetch and namespace resolution in `nixbox-nix/src/options.rs`
-	- [x] `Op::SetOptions`, engine apply arm, and same-path merging in the session queue
-	- [x] TUI panel, read-only: Enter opens it, Esc closes it, async load with epoch and cache
-	- [x] TUI editing: staged edits, typed editors, unset, apply as one queued op
-	- [x] docs: `PACKAGE_OPTIONS.md`, `USER_GUIDE.md`, `MANAGED_FILES.md`, `ARCHITECTURE.md`
-	- [x] GUI: Options page reached from the Installed page
-	- [ ] Follow-ups: `nixbox options` CLI, flake module options, complex types, `mkForce` overrides
-	- [ ] The flake sercher should search for both the repo names and repo output names
-    - [ ] Make the textbox expand with the commit message in the vcs tab
-    - [ ] Make the application autodetect the entire setup of configuration.nix and other related files
-    - [ ] As soon as a download is finished, it should display a green checkmark like the rest in the build tab of the gui, instead of the loader it shows currently until the build is complete
-
+- [ ] setup testing and compiling pipleine using watchexec and nextest
+- [ ] Follow-ups: `nixbox options` CLI, flake module options, complex types, `mkForce` overrides
+- [ ] The flake sercher should search for both the repo names and repo output names
+- [ ] Make the textbox expand with the commit message in the vcs tab
+- [ ] Make the application autodetect the entire setup of configuration.nix and other related files
+- [ ] As soon as a download is finished, it should display a green checkmark like the rest in the build tab of the gui, instead of the loader it shows currently until the build is complete
+- [ ] Add the ability to control remote hosts using nixbox via ssh or cloudflare tunnels or tailscale
+- [ ] Add the ability to migrate nixos settings to nixbox

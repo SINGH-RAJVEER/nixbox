@@ -11,6 +11,8 @@ server {
 	ssl_certificate /etc/letsencrypt/live/telemetry/fullchain.pem;
 	ssl_certificate_key /etc/letsencrypt/live/telemetry/privkey.pem;
 	ssl_protocols TLSv1.2 TLSv1.3;
+	# OpenSSL 3.5+ supports the hybrid group and retains classical groups through DEFAULT.
+	ssl_ecdh_curve X25519MLKEM768:DEFAULT;
 	ssl_session_tickets off;
 	ssl_session_cache off;
 

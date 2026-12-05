@@ -1,4 +1,4 @@
-//! Opt-in usage counters. Construction is inert; only explicit front-end startup arms collection.
+//! Optional usage counters. Construction is inert; only explicit front-end startup arms collection.
 
 #[cfg(feature = "telemetry-receiver")]
 pub mod receiver;
@@ -13,14 +13,15 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+pub use nixbox_config::TelemetryCategory;
 pub use schema::*;
 
 /// Shared by every interface and install method. Changes require fresh consent.
 /// There is deliberately no runtime endpoint override in the application.
 pub const RECIPIENT: Option<&str> = Some("https://telemetry.rajveer.tech/v1/telemetry");
-pub const DISCLOSURE: &str = "Optional counts of app starts and completed rebuild/profile outcomes, grouped by release, interface, OS and CPU architecture. Includes target, outcome and coarse duration. No IDs, search text, package names, paths, configuration values or logs. The receiver sees the connection IP but stores only daily totals for 90 days. No retries or offline history.";
+pub const DISCLOSURE: &str = "App-start counts are on for fresh installs. Rebuild and profile outcomes are optional and include target, outcome and coarse duration. Both are grouped by release, interface, OS and CPU architecture. No IDs, search text, package names, paths, configuration values or logs. The receiver sees the connection IP but stores only daily totals for 90 days. No retries or offline history.";
 
-type ConsentSource = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+type ConsentSource = Arc<dyn Fn() -> Option<TelemetrySettings> + Send + Sync>;
 
 pub fn status(settings: TelemetrySettings) -> TelemetryStatus {
 	let status = settings.status();
@@ -80,7 +81,7 @@ struct Destination {
 }
 
 struct Running {
-	revision: u64,
+	settings: TelemetrySettings,
 	tx: mpsc::Sender<Message>,
 	task: JoinHandle<()>,
 }
@@ -132,7 +133,7 @@ impl Telemetry {
 				runtime,
 				source: Arc::new(|| {
 					let consent = Config::load_or_default().ok()?.telemetry;
-					(consent.status() == TelemetryStatus::Enabled).then_some(consent.revision)
+					(consent.status() == TelemetryStatus::Enabled).then_some(consent)
 				}),
 				destination: RECIPIENT.map(|url| Destination {
 					url: url.into(),
@@ -149,6 +150,7 @@ impl Telemetry {
 		if let Some(inner) = &self.inner
 			&& let Ok(running) = inner.running.lock()
 			&& let Some(run) = running.as_ref()
+			&& run.settings.app_starts
 		{
 			let _ = run
 				.tx
@@ -168,13 +170,13 @@ impl Telemetry {
 			running.take();
 			return;
 		};
-		let Some(revision) = (inner.source)() else {
+		let Some(settings) = (inner.source)() else {
 			running.take();
 			return;
 		};
 		if running
 			.as_ref()
-			.is_some_and(|run| run.revision == revision && !run.tx.is_closed())
+			.is_some_and(|run| run.settings == settings && !run.tx.is_closed())
 		{
 			return;
 		}
@@ -184,10 +186,10 @@ impl Telemetry {
 			inner.interface,
 			inner.source.clone(),
 			destination,
-			revision,
+			settings,
 			rx,
 		));
-		*running = Some(Running { revision, tx, task });
+		*running = Some(Running { settings, tx, task });
 	}
 
 	/// Stop before attempting to persist an opt-out, including when persistence later fails.
@@ -207,7 +209,10 @@ impl Telemetry {
 		let inner = self.inner.as_ref()?;
 		let running = inner.running.lock().ok()?;
 		let run = running.as_ref()?;
-		if (inner.source)() != Some(run.revision) || run.tx.is_closed() {
+		if !run.settings.activation_outcomes
+			|| (inner.source)() != Some(run.settings)
+			|| run.tx.is_closed()
+		{
 			return None;
 		}
 		Some(ActivationAttempt {
@@ -251,7 +256,7 @@ async fn worker(
 	interface: Interface,
 	source: ConsentSource,
 	destination: Destination,
-	revision: u64,
+	settings: TelemetrySettings,
 	mut rx: mpsc::Receiver<Message>,
 ) {
 	let mut report = Report::current(interface);
@@ -259,13 +264,13 @@ async fn worker(
 	let mut tick = tokio::time::interval(Duration::from_secs(1));
 	tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 	loop {
-		if source() != Some(revision) {
+		if source() != Some(settings) {
 			return;
 		}
 		let (flush, shutdown) = tokio::select! {
 			message = rx.recv() => match message {
 				Some(Message::Observe(observation)) => {
-					if source() != Some(revision) { return; }
+					if source() != Some(settings) { return; }
 					aggregate(&mut report.counters, observation);
 					(false, None)
 				}
@@ -281,7 +286,7 @@ async fn worker(
 			&& !report.counters.is_empty()
 			&& (interface != Interface::Cli || shutdown.is_some())
 		{
-			if source() != Some(revision) {
+			if source() != Some(settings) {
 				return;
 			}
 			last_send = Some(Instant::now());
@@ -291,7 +296,7 @@ async fn worker(
 			loop {
 				tokio::select! {
 					_ = &mut send => break,
-					_ = tick.tick() => if source() != Some(revision) { return; },
+					_ = tick.tick() => if source() != Some(settings) { return; },
 				}
 			}
 		}
@@ -306,7 +311,16 @@ async fn transmit(destination: &Destination, report: &Report) {
 	if report.validate().is_err() {
 		return;
 	}
+	let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+	let tls = rustls::ClientConfig::builder_with_provider(
+		rustls::crypto::aws_lc_rs::default_provider().into(),
+	)
+	.with_safe_default_protocol_versions()
+	.expect("AWS-LC supports the default TLS versions")
+	.with_root_certificates(roots)
+	.with_no_client_auth();
 	let Ok(client) = reqwest::Client::builder()
+		.use_preconfigured_tls(tls)
 		.https_only(destination.https_only)
 		.redirect(reqwest::redirect::Policy::none())
 		.referer(false)

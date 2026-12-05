@@ -108,6 +108,23 @@ pub struct Session {
 }
 
 impl Session {
+	pub fn set_telemetry_preference(
+		&mut self,
+		category: Option<crate::telemetry::TelemetryCategory>,
+		enabled: bool,
+	) -> anyhow::Result<()> {
+		if !enabled {
+			self.telemetry.disable();
+		}
+		let config = &mut self.engine.config;
+		match category {
+			Some(category) => config.set_telemetry_category(category, enabled)?,
+			None => crate::telemetry::set_enabled(config, enabled)?,
+		}
+		self.telemetry.refresh();
+		Ok(())
+	}
+
 	pub(crate) fn clear_recovery_block(&mut self) {
 		self.recovery_blocked = false;
 	}

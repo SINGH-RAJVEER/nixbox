@@ -6,6 +6,10 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 - [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) lists the current nightly build and its exact installation tag.
 
+## 0.5.2 - 2026-12-05
+
+- Added separate app-start and rebuild-outcome telemetry controls in the GUI, TUI, and CLI. Fresh installs count app starts by default, rebuild outcomes require opt-in, and the master switch disables both. Existing opt-outs stay off.
+
 ## 0.5.1 - 2026-12-02
 
 - The terminal UI now installs as the `nixbox` command, and the CLI now installs only as `nb`. `nixbox-tui` and `nixbox-cli` are no longer installed commands, so typing `nixbox` opens the TUI and CLI commands run under `nb`. The desktop package still installs `nixbox-gui`.
