@@ -346,3 +346,36 @@ jobs:
             echo "Publishing ${crate} ${version} failed" >&2
             exit 1
           done
+
+      - name: Update the Nightly GitHub prerelease
+        if: needs.prepare.outputs.channel == 'nightly' && steps.release_ref.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$RELEASE_VERSION"
+          cat > nightly-notes.md <<EOF
+          Current build: [$tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$tag).
+
+          Install the Linux desktop build:
+
+          \`\`\`sh
+          nix profile install github:$GITHUB_REPOSITORY/$tag#nixbox-nightly
+          \`\`\`
+
+          Use \`#nixbox-tui-nightly\` for the terminal UI or \`#nixbox-cli-nightly\` for the CLI. Download source for this build from the version link above. GitHub's automatic archives on this page use the fixed \`nightly\` tag.
+          EOF
+
+          if current_notes="$(gh release view nightly --json body --jq .body)"; then
+            current_build="${current_notes%%$'\n'*}"
+            if [[ "$current_build" =~ ^Current\ build:\ \[v[0-9.]+-nightly\.[0-9]+\.([0-9]+)\] ]] &&
+               (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
+              echo 'The Nightly page already lists a newer build.'
+              exit 0
+            fi
+            gh release edit nightly --title 'NixBox Nightly' --notes-file nightly-notes.md --prerelease --latest=false
+          else
+            target="$(git ls-remote --exit-code origin "refs/tags/$tag" | cut -f1)"
+            gh release create nightly --target "$target" --title 'NixBox Nightly' --notes-file nightly-notes.md --prerelease --latest=false
+          fi
