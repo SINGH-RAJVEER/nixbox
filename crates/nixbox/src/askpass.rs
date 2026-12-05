@@ -41,7 +41,9 @@ pub fn run(prompt: &str) -> ExitCode {
 						cx.new(|cx| Root::new(view, window, cx))
 					},
 				);
-				if opened.is_err() {
+				if let Err(error) = opened {
+					crate::rendering::retry_window(&error);
+					eprintln!("nixbox-gui: opening the password window failed: {error:#}");
 					finish(None);
 				}
 			})

@@ -234,9 +234,9 @@ If ordinary errors leave the terminal broken, that is a cleanup bug because `run
 
 ## The desktop GUI does not open
 
-The desktop `nixbox` needs a Vulkan driver and the Wayland or X11 client libraries at runtime. The flake package puts the client libraries on `LD_LIBRARY_PATH`; the default Cargo-installed launcher runs that same package. A binary built with Cargo's `native` feature outside the devenv shell does not get the wrapper. Run that build from `devenv shell`, or install the flake package. `RUST_LOG=warn nixbox` prints the driver the renderer tried.
+The desktop GUI needs a running Wayland or X11 session. The Nightly flake package retries initial renderer failures once with bundled Lavapipe. If the system driver crashes during probing, start directly in software mode with `nix run github:SINGH-RAJVEER/nixbox#nixbox-nightly -- --software-rendering`. Set `VK_LOADER_DEBUG=error,warn` to see Vulkan loader diagnostics.
 
-If the Vulkan loader reports a missing `GLIBC_` version from Mesa or LLVM, followed by `No GPU adapters found`, the build environment's glibc is older than the host graphics driver requires. Update the development package and toolchain pins with `devenv update nixpkgs`, exit the old shell, and enter a fresh `devenv shell`. Rebuild with `cargo run -p nixbox --features native`. If Cargo reuses the previous binary, run `cargo clean -p nixbox` before rebuilding. Adding the host's glibc to `LD_LIBRARY_PATH` mixes runtimes and is not a reliable fix.
+If the Vulkan loader reports a missing `GLIBC_` version from Mesa or LLVM, the host graphics driver requires a newer glibc than the GUI is using. For an unpackaged development build, update the toolchain pin with `devenv update nixpkgs`, exit the old shell, and rebuild with `just gui`. For stable 0.5.1, use the Nightly package for the bundled fallback. Keep each build on its own glibc.
 
 ## The GUI rebuild fails with a sudo error
 
