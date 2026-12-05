@@ -7,13 +7,42 @@ use serde::{Deserialize, Serialize};
 pub const TELEMETRY_CONSENT_VERSION: u32 = 4;
 
 /// Saved consent only. This value does not create a collector or perform network work.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelemetrySettings {
 	pub enabled: bool,
+	pub app_starts: bool,
+	pub activation_outcomes: bool,
 	pub consent_version: u32,
 	/// Local consent generation. Never include it in reports.
 	pub revision: u64,
+}
+
+impl Default for TelemetrySettings {
+	fn default() -> Self {
+		Self {
+			enabled: false,
+			app_starts: true,
+			activation_outcomes: false,
+			consent_version: 0,
+			revision: 0,
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TelemetryCategory {
+	AppStarts,
+	ActivationOutcomes,
+}
+
+impl TelemetryCategory {
+	pub fn enabled(self, settings: TelemetrySettings) -> bool {
+		match self {
+			Self::AppStarts => settings.app_starts,
+			Self::ActivationOutcomes => settings.activation_outcomes,
+		}
+	}
 }
 
 /// Effective consent and the reason collection is suppressed.
@@ -32,6 +61,33 @@ pub enum TelemetryStatus {
 }
 
 impl TelemetrySettings {
+	pub(crate) fn fresh_install() -> Self {
+		Self {
+			enabled: true,
+			consent_version: TELEMETRY_CONSENT_VERSION,
+			..Self::default()
+		}
+	}
+
+	pub(crate) fn with_category(
+		mut self,
+		category: TelemetryCategory,
+		enabled: bool,
+	) -> Result<Self> {
+		match category {
+			TelemetryCategory::AppStarts => self.app_starts = enabled,
+			TelemetryCategory::ActivationOutcomes => self.activation_outcomes = enabled,
+		}
+		self.revision = self.next_revision()?;
+		Ok(self)
+	}
+
+	fn next_revision(self) -> Result<u64> {
+		self.revision
+			.checked_add(1)
+			.context("telemetry consent revision exhausted")
+	}
+
 	/// Resolves saved consent with the process's disabling overrides.
 	pub fn status(self) -> TelemetryStatus {
 		self.status_with(Overrides::from_env())
@@ -45,15 +101,13 @@ impl TelemetrySettings {
 			} else {
 				self.consent_version
 			},
-			revision: self
-				.revision
-				.checked_add(1)
-				.context("telemetry consent revision exhausted")?,
+			revision: self.next_revision()?,
+			..self
 		})
 	}
 
 	fn status_with(self, overrides: Overrides) -> TelemetryStatus {
-		if !self.enabled {
+		if !self.enabled || !(self.app_starts || self.activation_outcomes) {
 			TelemetryStatus::Disabled
 		} else if self.consent_version != TELEMETRY_CONSENT_VERSION {
 			TelemetryStatus::ConsentRequired

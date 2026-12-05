@@ -282,7 +282,7 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		}))
 		.on_click(cx.listener(|this, clicked: &Vec<usize>, _, cx| {
 			if let Some(index) = clicked.first() {
-				this.set_telemetry(*index == 1, cx);
+				this.set_telemetry(None, *index == 1, cx);
 			}
 		}));
 	let control = v_flex()
@@ -308,12 +308,35 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		));
 
 	section("Privacy", "Shared with the terminal UI.", false, cx)
-		.child(setting(
-			"Share basic usage data",
-			telemetry::DISCLOSURE,
-			control,
-			cx,
-		))
+		.child(setting("Usage data", telemetry::DISCLOSURE, control, cx))
+		.children(
+			[
+				(
+					telemetry::TelemetryCategory::AppStarts,
+					"telemetry-app-starts",
+					"App starts",
+					"Counts launches by release, interface and platform.",
+				),
+				(
+					telemetry::TelemetryCategory::ActivationOutcomes,
+					"telemetry-activation-outcomes",
+					"Rebuild outcomes",
+					"Counts completed rebuilds and profile updates with their outcome and coarse duration.",
+				),
+			]
+			.map(|(category, id, label, description)| {
+				setting(
+					label,
+					description,
+					Switch::new(id)
+						.checked(category.enabled(saved))
+						.on_click(cx.listener(move |this, checked: &bool, _, cx| {
+							this.set_telemetry(Some(category), *checked, cx);
+						})),
+					cx,
+				)
+			}),
+		)
 		.into_any_element()
 }
 
