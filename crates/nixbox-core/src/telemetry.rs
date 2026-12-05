@@ -306,7 +306,16 @@ async fn transmit(destination: &Destination, report: &Report) {
 	if report.validate().is_err() {
 		return;
 	}
+	let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+	let tls = rustls::ClientConfig::builder_with_provider(
+		rustls::crypto::aws_lc_rs::default_provider().into(),
+	)
+	.with_safe_default_protocol_versions()
+	.expect("AWS-LC supports the default TLS versions")
+	.with_root_certificates(roots)
+	.with_no_client_auth();
 	let Ok(client) = reqwest::Client::builder()
+		.use_preconfigured_tls(tls)
 		.https_only(destination.https_only)
 		.redirect(reqwest::redirect::Policy::none())
 		.referer(false)
