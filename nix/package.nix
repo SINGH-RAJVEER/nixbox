@@ -11,6 +11,9 @@ let
 	inherit (pkgs) lib;
 	craneLib = crane.mkLib pkgs;
 	gui = package == "nixbox";
+	# Older stable source snapshots predate renderer selection.
+	bundlesLavapipe = gui && builtins.pathExists (source + "/crates/nixbox/src/rendering.rs");
+	lavapipeIcd = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
 	# The stable channel builds an older source snapshot whose binaries have
 	# other names, so the installed commands come from that source's manifest.
 	binaries =
@@ -160,7 +163,9 @@ craneLib.buildPackage (
 		doCheck = false;
 		nativeBuildInputs =
 			commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ] ++ lib.optional gui pkgs.desktop-file-utils;
-		postInstall = ''
+		postInstall = lib.optionalString bundlesLavapipe ''
+			test -r ${lib.escapeShellArg lavapipeIcd}
+		'' + ''
 					for executable in ${toString binaries}; do
 						wrapProgram "$out/bin/$executable" \
 							--prefix PATH : ${
@@ -197,5 +202,8 @@ craneLib.buildPackage (
 			mainProgram = binary;
 			platforms = if gui then lib.platforms.linux else lib.platforms.unix;
 		};
+	}
+	// lib.optionalAttrs bundlesLavapipe {
+		NIXBOX_LAVAPIPE_ICD = lavapipeIcd;
 	}
 )
