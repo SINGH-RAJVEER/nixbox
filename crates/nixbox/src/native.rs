@@ -22,7 +22,7 @@ use nixbox_core::{Engine, Escalation, Session};
 use tracing_subscriber::EnvFilter;
 
 use crate::app::{self, NixboxApp};
-use crate::askpass;
+use crate::{askpass, rendering};
 
 #[derive(clap::Parser)]
 #[command(
@@ -35,6 +35,9 @@ struct Args {
 	target: Option<String>,
 	#[arg(long, short = 'c')]
 	channel: Option<String>,
+	/// Start with bundled Lavapipe and skip hardware renderer selection.
+	#[arg(long)]
+	software_rendering: bool,
 }
 
 pub(crate) fn main() -> ExitCode {
@@ -57,7 +60,12 @@ pub(crate) fn main() -> ExitCode {
 		)
 		.with_writer(std::io::stderr)
 		.init();
-	match run(args) {
+	let result = if args.software_rendering {
+		rendering::use_software().and_then(|()| run(args))
+	} else {
+		run(args)
+	};
+	match result {
 		Ok(()) => ExitCode::SUCCESS,
 		Err(error) => {
 			eprintln!("nixbox-gui: {error:#}");
@@ -146,8 +154,9 @@ fn run(args: Args) -> Result<()> {
 					},
 				);
 				if let Err(error) = opened {
-					eprintln!("nixbox: opening the window failed: {error:#}");
-					cx.update(|cx| cx.quit());
+					rendering::retry_window(&error);
+					eprintln!("nixbox-gui: opening the window failed: {error:#}");
+					std::process::exit(1);
 				} else {
 					window_telemetry.started();
 				}
