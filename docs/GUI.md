@@ -31,9 +31,15 @@ To compile and run the native GUI from a checkout, use `just gui`. This command 
 
 The equivalent command is `devenv shell -- cargo run -p nixbox --features native`. Without `--features native`, Cargo builds the launcher for the tagged release, so it runs the published code rather than the checkout's code.
 
-If startup fails with `No GPU adapters found`, run `VK_LOADER_DEBUG=error,warn just gui` to see the Vulkan loader's errors. A `GLIBC_` version error from Mesa or LLVM means the GUI's runtime libraries are older than the host driver requires. For checkout builds, update `devenv update nixpkgs`, enter a fresh shell, and rebuild with `just gui`. The tagged release has its own pinned libraries; updating devenv does not change them. Use the native checkout build to bypass an incompatible release. Do not add another glibc to `LD_LIBRARY_PATH`.
+The Nightly flake package tries the system graphics drivers first. If the renderer cannot initialize for the first window, NixBox starts again with Lavapipe, a CPU Vulkan driver built from the same nixpkgs as the GUI. Software rendering still requires a Wayland or X11 session and can be slower. To start directly in software mode, use:
 
-To install it through your own flake, add `inputs.nixbox.url = "github:SINGH-RAJVEER/nixbox";` and include `nixbox.packages.${pkgs.stdenv.hostPlatform.system}.default` in `environment.systemPackages` or `home.packages`. Here `nixbox` is the input available in the enclosing `outputs` function. The package wraps the binary with `gh`, `git`, and `nix` on `PATH`, and the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`. It runs on Wayland and X11 and needs a working Vulkan driver.
+```sh
+nix run github:SINGH-RAJVEER/nixbox#nixbox-nightly -- --software-rendering
+```
+
+The published stable 0.5.1 package and ordinary Cargo builds lack the bundled driver. See [GUI startup troubleshooting](TROUBLESHOOTING.md#the-desktop-gui-does-not-open) for those builds.
+
+To install it through your own flake, add `inputs.nixbox.url = "github:SINGH-RAJVEER/nixbox";` and include `nixbox.packages.${pkgs.stdenv.hostPlatform.system}.default` in `environment.systemPackages` or `home.packages`. Here `nixbox` is the input available in the enclosing `outputs` function. The package wraps the binary with `gh`, `git`, and `nix` on `PATH`, and the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`.
 
 ## Pages
 
