@@ -41,8 +41,10 @@ The complete shape is:
 | `tab_labels` | `icons-and-names` | What the desktop GUI's navigation tabs show. Valid values are `icons`, `icons-and-names`, and `names`. `nb config set tab-labels` accepts the same values. |
 | `close_button` | `true` | Whether the desktop GUI shows a GTK-style close button at the top right. `nb config set close-button` accepts `true` or `false`. |
 | `dendritic_detection` | `true` | Detect supported flake-parts/import-tree configurations and use their native modules and output pickers. The GUI's Detect dendritic configurations switch and `nb config set dendritic-detection true` or `false` control it. Off uses conventional file placement; dendritic writes and rebuilds require enabling detection again. |
-| `telemetry.enabled` | `false` | Saved telemetry consent. Missing fields on upgrades stay disabled. The shared recipient is `https://telemetry.rajveer.tech/v1/telemetry`. |
-| `telemetry.consent_version` | `0` | Version of the disclosed collection contract. A saved enablement is valid only for the current version, `3`, which discloses the selected recipient. |
+| `telemetry.enabled` | `true` for fresh installs | Master switch. Off stops all collection and preserves the category choices. Existing settings that are off or lack telemetry settings stay off. |
+| `telemetry.app_starts` | `true` | Count launches by release, interface, OS, and CPU architecture. |
+| `telemetry.activation_outcomes` | `false` | Count completed rebuilds and profile updates. Also includes target, outcome, and coarse duration. |
+| `telemetry.consent_version` | `4` for fresh installs | Version of the collection disclosure. Older consent versions need renewal. |
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
 | `config_dir` | `null` | Optional configuration root. `null` uses `~/.config/nixos`; `NIXBOX_CONFIG_DIR` overrides it. |
 | `recent_searches` | `[]` | The schema can retain up to 20 non-empty package queries, newest first, with duplicates moved to the front. The current TUI neither adds queries to this field nor displays a recent-search screen. |
@@ -51,13 +53,14 @@ The complete shape is:
 
 NixBox saves settings immediately after selecting an input mode, theme, tab labels, close button, configuration location, target, or channel. Writers use a persistent `settings.lock` sibling to serialize updates, write formatted JSON to a private temporary file, synchronize it, and atomically replace the settings file. A linked settings file keeps its symlink; writers update and lock the resolved target. Invalid existing settings are never overwritten by a preference save.
 
-Ordinary saves preserve the latest telemetry consent from disk, even if an older open instance still holds an enabled snapshot. The shared `Config::set_telemetry_enabled` function is the only application path that persists explicit consent changes, and it updates consent without overwriting other saved preferences. Failed opt-out saves leave that instance disabled but do not confirm an opt-out for other instances. Removing the settings file also makes a later ordinary save use disabled telemetry defaults.
+Ordinary saves preserve the latest telemetry preferences on disk. Telemetry changes use the shared settings lock and preserve unrelated preferences. A failed opt-out stops the local collector and displays a save error.
+Older NixBox releases can reject a settings file saved by a release with per-category telemetry controls. Update the GUI, TUI, and CLI together if they share a settings directory.
 
 The optional `nixos_host`, `home_user`, and `home_configuration` fields default to automatic selection. Standalone `home_configuration` is mutually exclusive with a NixOS host. These saved names are separate from the install scope. CLI global flags override them for one invocation. Resolved tree paths and legacy-placement flags are runtime discovery data and are never saved.
 
 The consent foundation honors `NIXBOX_NO_TELEMETRY=1` and `DO_NOT_TRACK=1` as disabling overrides. Environment variables cannot enable collection. Debug and test builds, a present `CI` variable, and a present `NIXBOX_VM_BUILD` variable suppress delivery. These overrides leave saved consent unchanged.
 
-GUI Settings, TUI Settings > Usage data, and `nb config set telemetry-enabled true|false` share the consent function. `nb telemetry status` shows saved consent, effective status, disclosure, and recipient. `nb telemetry preview` prints a synthetic example without collecting or sending anything. All interfaces use the fixed HTTPS recipient `https://telemetry.rajveer.tech/v1/telemetry`; it has no runtime environment override. Collection requires explicit saved consent and remains suppressed in debug, CI, and VM builds. Consent from versions 1 to 3 needs renewal because it did not disclose this recipient. The collector and optional Axum receiver are implemented and verified against controlled local receivers. See the [telemetry implementation plan](TELEMETRY_PLAN.md) for the allowed fields, Docker/Nginx deployment, and remaining public-service checks.
+GUI Settings and TUI Settings > Usage data expose the master switch and both categories. The matching CLI keys are `telemetry-enabled`, `telemetry-app-starts`, and `telemetry-activation-outcomes`. `nb telemetry status` shows saved choices, effective status, disclosure, and the fixed recipient at `https://telemetry.rajveer.tech/v1/telemetry`. `nb telemetry preview` prints a synthetic example offline. See [Optional telemetry](TELEMETRY_PLAN.md).
 
 ## Configuration root
 

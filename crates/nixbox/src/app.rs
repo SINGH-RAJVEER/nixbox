@@ -1142,21 +1142,19 @@ impl NixboxApp {
 		}
 	}
 
-	pub fn set_telemetry(&mut self, enabled: bool, cx: &mut Context<Self>) {
-		if !enabled {
-			self.session.telemetry.disable();
-		}
-		let status =
-			match nixbox_core::telemetry::set_enabled(&mut self.session.engine.config, enabled) {
-				Ok(()) => {
-					self.session.telemetry.refresh();
-					format!(
-						"Basic usage data: {}.",
-						nixbox_core::telemetry::status_label(self.session.engine.config.telemetry)
-					)
-				}
-				Err(error) => format!("Saving telemetry preference failed: {error}"),
-			};
+	pub fn set_telemetry(
+		&mut self,
+		category: Option<nixbox_core::telemetry::TelemetryCategory>,
+		enabled: bool,
+		cx: &mut Context<Self>,
+	) {
+		let status = match self.session.set_telemetry_preference(category, enabled) {
+			Ok(()) => format!(
+				"Usage data: {}.",
+				nixbox_core::telemetry::status_label(self.session.engine.config.telemetry)
+			),
+			Err(error) => format!("Saving telemetry preference failed: {error}"),
+		};
 		self.set_status(status, cx);
 	}
 
@@ -1825,8 +1823,7 @@ mod tests {
 			assert!(
 				(close.right() - px(1172.)).abs() < px(1.)
 					&& ((close.top() + close.bottom()) / 2. - (first.top() + first.bottom()) / 2.)
-						.abs()
-						< px(1.),
+						.abs() < px(1.),
 				"The close button sits at the right, vertically centered with the tabs: {close:?}"
 			);
 			app.update(cx, |app, cx| {

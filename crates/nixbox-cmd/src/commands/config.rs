@@ -16,7 +16,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 16] = [
 	"channel",
 	"target",
 	"theme",
@@ -25,6 +25,8 @@ const KEYS: [&str; 14] = [
 	"close-button",
 	"dendritic-detection",
 	"telemetry-enabled",
+	"telemetry-app-starts",
+	"telemetry-activation-outcomes",
 	"config-dir",
 	"home-manager-main-file",
 	"nixos-main-file",
@@ -146,6 +148,8 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"close-button": config.close_button,
 				"dendritic-detection": config.dendritic_detection,
 				"telemetry-enabled": config.telemetry.enabled,
+				"telemetry-app-starts": config.telemetry.app_starts,
+				"telemetry-activation-outcomes": config.telemetry.activation_outcomes,
 				"config-dir": config.config_dir,
 				"home-manager-main-file": config.home_manager_main_file,
 				"nixos-main-file": config.nixos_main_file,
@@ -181,10 +185,19 @@ fn get(key: &str, global: &GlobalArgs) -> Result<ExitCode> {
 
 fn set(key: &str, value: &str) -> Result<ExitCode> {
 	let mut config = Config::load_or_default()?;
-	if key == "telemetry-enabled" {
+	use nixbox_core::telemetry::{self, TelemetryCategory};
+	let category = match key {
+		"telemetry-app-starts" => Some(TelemetryCategory::AppStarts),
+		"telemetry-activation-outcomes" => Some(TelemetryCategory::ActivationOutcomes),
+		_ => None,
+	};
+	if key == "telemetry-enabled" || category.is_some() {
 		let enabled = parse_telemetry(value)?;
-		nixbox_core::telemetry::set_enabled(&mut config, enabled)?;
-		println!("telemetry-enabled = {}", config.telemetry.enabled);
+		match category {
+			Some(category) => config.set_telemetry_category(category, enabled)?,
+			None => telemetry::set_enabled(&mut config, enabled)?,
+		}
+		println!("{key} = {enabled}");
 		return Ok(ExitCode::SUCCESS);
 	}
 	match key {
@@ -259,6 +272,8 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"close-button" => config.close_button.to_string(),
 		"dendritic-detection" => config.dendritic_detection.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
+		"telemetry-app-starts" => config.telemetry.app_starts.to_string(),
+		"telemetry-activation-outcomes" => config.telemetry.activation_outcomes.to_string(),
 		"config-dir" => path_value(config.config_dir.as_ref()),
 		"home-manager-main-file" => path_value(config.home_manager_main_file.as_ref()),
 		"nixos-main-file" => path_value(config.nixos_main_file.as_ref()),
@@ -375,7 +390,7 @@ fn parse_telemetry(value: &str) -> Result<bool> {
 		"true" => Ok(true),
 		"false" => Ok(false),
 		_ => bail!(
-			"telemetry-enabled accepts only `true` or `false`. Run `nb telemetry status` for the collection disclosure and recipient"
+			"Telemetry settings accept only `true` or `false`. Run `nb telemetry status` for the collection disclosure and recipient"
 		),
 	}
 }
