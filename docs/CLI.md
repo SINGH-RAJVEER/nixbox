@@ -133,7 +133,7 @@ Without `--output`, `flake add` installs the flake's first package on the Home M
 
 ## Settings and completions
 
-Optional usage collection defaults to off. `nb config get telemetry-enabled` reads saved consent and `nb config set telemetry-enabled false` disables it. Enabling requires the literal `true` and explicitly consents to sending the disclosed counts to `https://telemetry.rajveer.tech/v1/telemetry`. Debug, CI, and VM builds still suppress delivery. The CLI never uses an environment variable to enable collection.
+Fresh installs count app starts by default. Rebuild outcomes are off until enabled with `nb config set telemetry-activation-outcomes true`. Set `telemetry-app-starts` to `false` to stop launch counts independently. Run `nb config set telemetry-enabled false` to stop all collection while preserving the category choices. These settings accept the literal values `true` and `false`. Existing installations with saved telemetry off stay off. Debug, CI, and VM builds suppress delivery.
 
 `nb telemetry status`, also available with `--json`, prints saved consent, effective status, recipient, and the collection disclosure. `nb telemetry preview` prints a synthetic report through the actual serializer. Both commands are offline and do not initialize collection. Help, version, completions, and config commands also produce no reports. Other commands can count one dispatch and completed activation outcomes after consent, with at most 100 ms for delivery at exit. CLI aliases all use the same `cli` dimension. See [Optional telemetry](TELEMETRY_PLAN.md) for the exact fields and receiver.
 

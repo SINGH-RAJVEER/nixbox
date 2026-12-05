@@ -1,8 +1,8 @@
 # Optional telemetry implementation plan
 
-Status: consent persistence, the typed report schema, bounded collector, GUI/TUI/CLI controls, activation instrumentation, and hosting are implemented. The receiver runs as a Cloudflare Worker at `https://telemetry.rajveer.tech/v1/telemetry`, and all new GUI/TUI/CLI builds share that recipient. Releases published before 2026-11-10 used `https://nixb.duckdns.org:58443/v1/telemetry` on a VM, which is retired; their reports are no longer received. Collection remains off by default and requires explicit consent. Automated tests inject controlled receivers; production verification uses synthetic reports sent explicitly by the maintainer.
+Status: consent persistence, the typed report schema, bounded collector, GUI/TUI/CLI controls, activation instrumentation, and hosting are implemented. The receiver runs as a Cloudflare Worker at `https://telemetry.rajveer.tech/v1/telemetry`, and all new GUI/TUI/CLI builds share that recipient. Releases published before 2026-11-10 used `https://nixb.duckdns.org:58443/v1/telemetry` on a VM, which is retired; their reports are no longer received. Fresh installs count app starts by default. Rebuild outcomes are opt-in and a master switch disables both categories. Automated tests inject controlled receivers; production verification uses synthetic reports sent explicitly by the maintainer.
 
-The shared telemetry module covers release adoption, interface usage, supported platforms, and aggregate activation outcomes. Collection remains off until explicit consent and a configured recipient both permit it. These measurements should help choose supported builds and spot changes in reported rebuild reliability.
+The shared telemetry module covers release adoption, interface usage, supported platforms, and aggregate activation outcomes. Delivery requires the master switch, an enabled category, the current disclosure version, and a configured recipient. These measurements should help choose supported builds and spot changes in reported rebuild reliability.
 
 ## Collection contract
 
@@ -30,17 +30,19 @@ Do not collect search queries, package names, installed package lists, flake URL
 
 An activation attempt covers the whole profile update or configuration rebuild. Internal subprocesses and profile follow-up steps do not each count as attempts. A failed attempt means the runner reported failure; it does not prove that files or the active system stayed unchanged. Dry runs, declined confirmations, writes with `--no-rebuild`, and profile generation/rollback commands do not produce activation observations. Missing terminal events and process crashes remain unreported.
 
-Without persistent identifiers, launch counts cannot measure unique installations, active users, or retention. Opt-in participation and delivery losses also bias the results. Report outcomes as counts of observed completed attempts, with explicit denominators. Do not present them as overall user success rates.
+Without persistent identifiers, launch counts cannot measure unique installations, active users, or retention. Optional participation and delivery losses also bias the results. Report outcomes as counts of observed completed attempts, with explicit denominators. Do not present them as overall user success rates.
 
 ## Consent and settings
 
-The serde-defaulted `TelemetrySettings` value in `nixbox-config::Config` now stores consent, with the types and policy in `crates/nixbox-config/src/telemetry.rs`:
+The serde-defaulted `TelemetrySettings` value in `nixbox-config::Config` stores collection preferences. These are the defaults when no settings file exists:
 
 ```json
 {
 	"telemetry": {
-		"enabled": false,
-		"consent_version": 0,
+		"enabled": true,
+		"app_starts": true,
+		"activation_outcomes": false,
+		"consent_version": 4,
 		"revision": 0
 	}
 }
@@ -48,11 +50,11 @@ The serde-defaulted `TelemetrySettings` value in `nixbox-config::Config` now sto
 
 `consent_version` records the disclosed collection contract. Version 4 discloses the Cloudflare recipient `https://telemetry.rajveer.tech/v1/telemetry`. Consent from versions 1 to 3 is insufficient; version 3 disclosed the retired DuckDNS recipient. Enabling through a supported control sets the current version. New categories or a new recipient require fresh consent; ordinary releases using the same contract retain the existing choice. `revision` is a local counter changed by explicit consent updates. It never leaves the machine. Pending observations from a different revision must be discarded, including after a rapid disable/enable cycle.
 
-Effective collection requires saved enablement, the current consent version, and no disabling override. Support `NIXBOX_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`. Environment variables may disable collection but may never enable it. Suppress production delivery in debug builds, automated tests, CI, and the existing `NIXBOX_VM_BUILD` workflow. Tests use an explicitly injected local receiver.
+Existing settings with telemetry off or absent stay off. Older opt-ins keep app-start counts and can opt in to rebuild outcomes individually. Effective collection requires master enablement, an enabled category, the current disclosure version, and no disabling override. Support `NIXBOX_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`. Environment variables may disable collection but may never enable it. Suppress production delivery in debug builds, automated tests, CI, and the existing `NIXBOX_VM_BUILD` workflow. Tests use an explicitly injected local receiver.
 
-`Config::save` now serializes settings updates with a shared lock, writes a synchronized temporary file, and replaces the destination atomically. Ordinary saves preserve the latest telemetry choice from disk. `Config::set_telemetry_enabled` persists explicit consent changes while preserving other saved settings, ready for GUI, TUI, and CLI controls. This prevents an older open instance from restoring consent when it saves a theme or recent search. Missing, unreadable, malformed, or unsupported consent fails closed. Invalid settings retain their existing startup error. Persistence lives in `crates/nixbox-config/src/settings.rs`.
+`Config::save` now serializes settings updates with a shared lock, writes a synchronized temporary file, and replaces the destination atomically. Ordinary saves preserve the latest telemetry choice from disk. `Config::set_telemetry_enabled` persists explicit consent changes while preserving other saved settings, ready for GUI, TUI, and CLI controls. This prevents an older open instance from restoring consent when it saves a theme or recent search. Unreadable, malformed, or unsupported settings fail closed. Invalid settings retain their existing startup error. Persistence lives in `crates/nixbox-config/src/settings.rs`.
 
-Enabling must persist successfully before a worker starts. Disabling first stops the local worker, then persists the choice. If saving fails, keep the current process disabled and show the failure; do not claim the choice was saved or that other instances have stopped. Recheck consent and its revision immediately before transmission. Never rely solely on the settings snapshot taken at startup.
+Explicit preference changes must persist successfully before a worker starts with the new settings. Disabling first stops the local worker, then persists the choice. If saving fails, keep the current process disabled and show the failure; do not claim the choice was saved or that other instances have stopped. Recheck consent and its revision immediately before transmission. Never rely solely on the settings snapshot taken at startup.
 
 ## Shared module and instrumentation
 
@@ -74,7 +76,7 @@ Do not inspect `Op`, error strings, display labels, `BuildEvent::Line`, structur
 
 ## User controls
 
-GUI Settings has a "Share basic usage data" row and an offline "Copy example report" action. TUI Settings has a Usage data page with Off, On, and a synthetic example report. Both default to Off and show the allowed categories, excluded content, effective status, and recipient. The privacy control stays usable during rebuilds and repository operations; Ctrl-S opens that page directly while a TUI repository operation is busy. Enabling is unavailable until the recipient is configured.
+GUI Settings > Privacy and TUI Settings > Usage data offer a master switch and separate options for app starts and rebuild outcomes. Turning the master switch off preserves the saved choices for both categories. Both screens show the disclosure, effective status, recipient, and an offline synthetic example. Ctrl-S opens this page directly while a TUI repository operation is busy.
 
 Extend the existing CLI configuration interface:
 
@@ -82,6 +84,8 @@ Extend the existing CLI configuration interface:
 nb config set telemetry-enabled true
 nb config set telemetry-enabled false
 nb config get telemetry-enabled
+nb config set telemetry-app-starts false
+nb config set telemetry-activation-outcomes true
 ```
 
 `set` accepts only `true` or `false` and calls the shared consent mutation function. An explicit enable command records consent without another prompt. `get` and `config show` expose the saved choice. Add `nb telemetry status` to show the effective choice and disabling reason, with `--json` support. Add `nb telemetry preview` to print a synthetic report through the real serializer, even while disabled. Neither command collects data or contacts the receiver. Include the same explanation and example in GUI/TUI settings so those users do not need the separate CLI installed.
@@ -148,7 +152,7 @@ curl --fail --include -H 'Content-Type: application/json' --data-binary @/tmp/ni
 ./manage.sh status
 ```
 
-Both HTTP requests should return 204. The second request deliberately adds synthetic counts to the receiver. It is a maintainer deployment check and does not enable collection on an installation. Release users enable it separately in Settings or with `nb config set telemetry-enabled true` after reviewing the disclosure.
+Both HTTP requests should return 204. The second request deliberately adds synthetic counts to the receiver. It is a maintainer deployment check and does not enable collection on an installation. Release users control collection separately in Settings or with the `telemetry-enabled` CLI setting.
 
 Install the supplied renewal timer after the initial certificate succeeds:
 
@@ -210,6 +214,31 @@ The Worker is deployed only at the custom domain `telemetry.rajveer.tech`; `work
 On 2026-11-10, the custom domain returned 204 for health, 400 for malformed JSON, 413 for an 8,193-byte body, 403 for GET on the ingestion path, 404 for an unknown path, and 308 from HTTP to HTTPS, with a Google Trust Services certificate. Ingestion and aggregation were verified against `wrangler dev`; no synthetic counts were sent to production.
 
 To query the counts, use the Durable Object's data studio in the Cloudflare dashboard, or add a temporary authenticated route; there is no public query endpoint.
+
+### Hybrid TLS key exchange
+
+Cloudflare's edge terminates client TLS for `telemetry.rajveer.tech`. The Worker handles the request after termination and uses a managed Durable Object binding for storage. The Wrangler configuration controls the hostname and binding, while the Cloudflare zone controls visitor-facing TLS. For a deployment pilot, attach a disposable Worker and its own Durable Object to a staging custom domain with an active edge certificate and TLS 1.3 enabled. Cloudflare automatically negotiates `X25519MLKEM768` with compatible clients. Verify both groups against the staging hostname before relying on this behavior for telemetry. [Cloudflare's Workers and visitor TLS guidance](https://developers.cloudflare.com/use-cases/solutions/protect-traffic-post-quantum-encryption/#workers-pages-and-storage)
+
+In the retired standalone and NAT deployments, Nginx terminates TLS and proxies over private HTTP to the Axum receiver. Both layouts use the same [HTTPS template](../deploy/telemetry/nginx/https.conf.template). It lists `X25519MLKEM768` followed by OpenSSL's `DEFAULT` groups to preserve classical negotiation. This configuration requires Nginx linked against OpenSSL 3.5 or later. Rebuild the telemetry Nginx image to pick up the template. The NAT layout also needs the rebuilt image loaded under the tag selected by `TELEMETRY_NGINX_TAG`. Run `nginx -V` to check the linked library and validate the rendered configuration with `nginx -t` before switching images. [OpenSSL group list semantics](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+
+A disposable Podman run built the telemetry image from `nginx:1.30.6-alpine` with OpenSSL 3.5.9 at runtime. The proxy forwarded loopback HTTPS requests to a stub receiver on a private container network. An OpenSSL 3.5.9 client verified the hostname and temporary ECDSA certificate, then received HTTP 204 from `/health` using each of these combinations.
+
+| Client offer | Negotiated protocol and group |
+| --- | --- |
+| TLS 1.3 with `X25519MLKEM768:X25519` | TLS 1.3 with `X25519MLKEM768` |
+| TLS 1.3 with `X25519` only | TLS 1.3 with `X25519` |
+| TLS 1.2 with `P-256` only | TLS 1.2 with ECDHE P-256 |
+
+Repeat the TLS 1.3 checks against a staging terminator with OpenSSL 3.5 or later. Set `host` to the staging hostname and `port` to its HTTPS port. For a local certificate, add `-CAfile /path/to/pilot-certificate.pem` to both commands and use the certificate's hostname for SNI and verification.
+
+```bash
+openssl s_client -connect "$host:$port" -servername "$host" -verify_hostname "$host" -verify_return_error -tls1_3 -groups X25519MLKEM768:X25519 -brief </dev/null
+openssl s_client -connect "$host:$port" -servername "$host" -verify_hostname "$host" -verify_return_error -tls1_3 -groups X25519 -brief </dev/null
+```
+
+Check the negotiated group and successful certificate verification in each result. `X25519MLKEM768` combines X25519 and ML-KEM-768 to establish the shared secret. The pilot certificate was signed with ECDSA/SHA-256, and the TLS handshake used `ecdsa_secp256r1_sha256` to authenticate the server in all three cases. Post-quantum authentication would require separate support in the terminator, certificate chain and client.
+
+NixBox telemetry uses an explicit AWS-LC-backed Rustls configuration. The client prefers `X25519MLKEM768` and accepts classical groups from servers that require them. It uses WebPKI trust roots and supports TLS 1.2 and 1.3. Release verification still needs a Cloudflare staging handshake and a handshake from the built NixBox client.
 
 ## Implementation order and verification
 

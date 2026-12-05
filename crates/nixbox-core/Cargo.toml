@@ -17,14 +17,16 @@ test-util = []
 telemetry-receiver = ["dep:axum", "dep:rusqlite"]
 
 [dependencies]
-nixbox-config = { path = "../nixbox-config", version = "0.5.1" }
-nixbox-nix = { path = "../nixbox-nix", version = "0.5.1" }
+nixbox-config = { path = "../nixbox-config", version = "0.5.2" }
+nixbox-nix = { path = "../nixbox-nix", version = "0.5.2" }
 anyhow = { workspace = true }
 directories = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 
