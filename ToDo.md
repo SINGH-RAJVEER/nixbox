@@ -5,4 +5,4 @@
 - [ ] Make the application autodetect the entire setup of configuration.nix and other related files
 - [ ] As soon as a download is finished, it should display a green checkmark like the rest in the build tab of the gui, instead of the loader it shows currently until the build is complete
 - [ ] Add the ability to control remote hosts using nixbox via ssh or cloudflare tunnels or tailscale
-
+- [ ] Add the ability to migrate nixos settings to nixbox
