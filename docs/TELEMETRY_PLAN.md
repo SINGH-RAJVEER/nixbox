@@ -211,6 +211,31 @@ On 2026-11-10, the custom domain returned 204 for health, 400 for malformed JSON
 
 To query the counts, use the Durable Object's data studio in the Cloudflare dashboard, or add a temporary authenticated route; there is no public query endpoint.
 
+### Hybrid TLS key exchange
+
+Cloudflare's edge terminates client TLS for `telemetry.rajveer.tech`. The Worker handles the request after termination and uses a managed Durable Object binding for storage. The Wrangler configuration controls the hostname and binding, while the Cloudflare zone controls visitor-facing TLS. For a deployment pilot, attach a disposable Worker and its own Durable Object to a staging custom domain with an active edge certificate and TLS 1.3 enabled. Cloudflare automatically negotiates `X25519MLKEM768` with compatible clients. Verify both groups against the staging hostname before relying on this behavior for telemetry. [Cloudflare's Workers and visitor TLS guidance](https://developers.cloudflare.com/use-cases/solutions/protect-traffic-post-quantum-encryption/#workers-pages-and-storage)
+
+In the retired standalone and NAT deployments, Nginx terminates TLS and proxies over private HTTP to the Axum receiver. Both layouts use the same [HTTPS template](../deploy/telemetry/nginx/https.conf.template). It lists `X25519MLKEM768` followed by OpenSSL's `DEFAULT` groups to preserve classical negotiation. This configuration requires Nginx linked against OpenSSL 3.5 or later. Rebuild the telemetry Nginx image to pick up the template. The NAT layout also needs the rebuilt image loaded under the tag selected by `TELEMETRY_NGINX_TAG`. Run `nginx -V` to check the linked library and validate the rendered configuration with `nginx -t` before switching images. [OpenSSL group list semantics](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+
+A disposable Podman run built the telemetry image from `nginx:1.30.6-alpine` with OpenSSL 3.5.9 at runtime. The proxy forwarded loopback HTTPS requests to a stub receiver on a private container network. An OpenSSL 3.5.9 client verified the hostname and temporary ECDSA certificate, then received HTTP 204 from `/health` using each of these combinations.
+
+| Client offer | Negotiated protocol and group |
+| --- | --- |
+| TLS 1.3 with `X25519MLKEM768:X25519` | TLS 1.3 with `X25519MLKEM768` |
+| TLS 1.3 with `X25519` only | TLS 1.3 with `X25519` |
+| TLS 1.2 with `P-256` only | TLS 1.2 with ECDHE P-256 |
+
+Repeat the TLS 1.3 checks against a staging terminator with OpenSSL 3.5 or later. Set `host` to the staging hostname and `port` to its HTTPS port. For a local certificate, add `-CAfile /path/to/pilot-certificate.pem` to both commands and use the certificate's hostname for SNI and verification.
+
+```bash
+openssl s_client -connect "$host:$port" -servername "$host" -verify_hostname "$host" -verify_return_error -tls1_3 -groups X25519MLKEM768:X25519 -brief </dev/null
+openssl s_client -connect "$host:$port" -servername "$host" -verify_hostname "$host" -verify_return_error -tls1_3 -groups X25519 -brief </dev/null
+```
+
+Check the negotiated group and successful certificate verification in each result. `X25519MLKEM768` combines X25519 and ML-KEM-768 to establish the shared secret. The pilot certificate was signed with ECDSA/SHA-256, and the TLS handshake used `ecdsa_secp256r1_sha256` to authenticate the server in all three cases. Post-quantum authentication would require separate support in the terminator, certificate chain and client.
+
+NixBox telemetry uses an explicit AWS-LC-backed Rustls configuration. The client prefers `X25519MLKEM768` and accepts classical groups from servers that require them. It uses WebPKI trust roots and supports TLS 1.2 and 1.3. Release verification still needs a Cloudflare staging handshake and a handshake from the built NixBox client.
+
 ## Implementation order and verification
 
 | Step | Work | Completion gate |
