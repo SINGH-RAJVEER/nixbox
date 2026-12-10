@@ -31,13 +31,13 @@ To compile and run the native GUI from a checkout, use `just gui`. This command 
 
 The equivalent command is `devenv shell -- cargo run -p nixbox --features native`. Without `--features native`, Cargo builds the launcher for the tagged release, so it runs the published code rather than the checkout's code.
 
-The Nightly flake package tries the system graphics drivers first. If the renderer cannot initialize for the first window, NixBox starts again with Lavapipe, a CPU Vulkan driver built from the same nixpkgs as the GUI. Software rendering still requires a Wayland or X11 session and can be slower. To start directly in software mode, use:
+The flake packages, stable from 0.5.3 and Nightly, try the system graphics drivers first. If the renderer cannot initialize for the first window, NixBox starts again with Lavapipe, a CPU Vulkan driver built from the same nixpkgs as the GUI. Software rendering still requires a Wayland or X11 session and can be slower. To start directly in software mode, use:
 
 ```sh
-nix run github:SINGH-RAJVEER/nixbox#nixbox-nightly -- --software-rendering
+nix run github:SINGH-RAJVEER/nixbox -- --software-rendering
 ```
 
-The published stable 0.5.1 package and ordinary Cargo builds lack the bundled driver. See [GUI startup troubleshooting](TROUBLESHOOTING.md#the-desktop-gui-does-not-open) for those builds.
+Stable packages before 0.5.3 and ordinary Cargo builds lack the bundled driver. See [GUI startup troubleshooting](TROUBLESHOOTING.md#the-desktop-gui-does-not-open) for those builds.
 
 To install it through your own flake, add `inputs.nixbox.url = "github:SINGH-RAJVEER/nixbox";` and include `nixbox.packages.${pkgs.stdenv.hostPlatform.system}.default` in `environment.systemPackages` or `home.packages`. Here `nixbox` is the input available in the enclosing `outputs` function. The package wraps the binary with `gh`, `git`, and `nix` on `PATH`, and the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`.
 
