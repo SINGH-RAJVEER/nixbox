@@ -162,7 +162,7 @@ The settings UI changes these values:
 - `Theme` selects `default`, `dracula`, `gruvbox`, `nord`, `catppuccin`, or `monokai`.
 - `Target` selects Home Manager or NixOS for new installs.
 - `Channel` selects `nixpkgs-26.05` or `nixpkgs-unstable` for live-search fallback.
-- `Usage data` shows the optional collection disclosure, saved choice, effective status, recipient, and an offline example. It defaults to Off. On explicitly consents to sending the disclosed counts to `https://telemetry.rajveer.tech/v1/telemetry`; development builds continue to suppress delivery. During a repository operation, Ctrl-S opens this privacy page directly so collection can still be disabled.
+- `Usage data` has a master switch, independent options for app starts and rebuild outcomes, and an offline example. Fresh installs count app starts by default. Rebuild outcomes require enabling their option. Choose Off to stop all collection. During a repository operation, Ctrl-S opens this page directly.
 - `Shortcuts` opens a read-only list of the terminal key bindings, grouped by tab and limited to the current input mode. `Up` and `Down` scroll it; `Esc` returns to the settings menu.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.

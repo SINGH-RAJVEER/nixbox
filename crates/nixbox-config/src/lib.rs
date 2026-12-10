@@ -8,7 +8,9 @@ use anyhow::{Context, Result};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
-pub use telemetry::{TELEMETRY_CONSENT_VERSION, TelemetrySettings, TelemetryStatus};
+pub use telemetry::{
+	TELEMETRY_CONSENT_VERSION, TelemetryCategory, TelemetrySettings, TelemetryStatus,
+};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
@@ -401,6 +403,16 @@ impl Config {
 			self.telemetry.enabled = false;
 		}
 		self.telemetry = settings::set_telemetry_enabled(&settings_path()?, enabled)?;
+		Ok(())
+	}
+	pub fn set_telemetry_category(
+		&mut self,
+		category: TelemetryCategory,
+		enabled: bool,
+	) -> Result<()> {
+		self.telemetry = settings::update_telemetry(&settings_path()?, |settings| {
+			settings.with_category(category, enabled)
+		})?;
 		Ok(())
 	}
 }

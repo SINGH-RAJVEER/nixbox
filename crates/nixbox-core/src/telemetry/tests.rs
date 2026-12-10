@@ -65,20 +65,68 @@ async fn server(
 }
 
 fn collector(interface: Interface, url: String, revision: Arc<AtomicU64>) -> Telemetry {
+	collector_with_source(interface, url, move || {
+		match revision.load(Ordering::SeqCst) {
+			0 => None,
+			revision => Some(TelemetrySettings {
+				enabled: true,
+				app_starts: true,
+				activation_outcomes: true,
+				revision,
+				..TelemetrySettings::default()
+			}),
+		}
+	})
+}
+
+fn collector_with_source(
+	interface: Interface,
+	url: String,
+	source: impl Fn() -> Option<TelemetrySettings> + Send + Sync + 'static,
+) -> Telemetry {
 	Telemetry {
 		inner: Some(Arc::new(Inner {
 			interface,
 			runtime: Handle::current(),
-			source: Arc::new(move || match revision.load(Ordering::SeqCst) {
-				0 => None,
-				revision => Some(revision),
-			}),
+			source: Arc::new(source),
 			destination: Some(Destination {
 				url,
 				https_only: false,
 			}),
 			running: Mutex::new(None),
 		})),
+	}
+}
+
+#[tokio::test]
+async fn reports_include_only_the_enabled_category() {
+	for app_starts in [true, false] {
+		let (url, mut received, server) = server(204, None, false).await;
+		let settings = TelemetrySettings {
+			enabled: true,
+			app_starts,
+			activation_outcomes: !app_starts,
+			..TelemetrySettings::default()
+		};
+		let telemetry = collector_with_source(Interface::Cli, url, move || Some(settings));
+		telemetry.started();
+		let attempt = telemetry.begin_activation(
+			nixbox_config::Target::HomeManager,
+			crate::Activation::Packages,
+		);
+		assert_eq!(attempt.is_some(), !app_starts);
+		if let Some(attempt) = attempt {
+			attempt.finish(Outcome::Succeeded);
+		}
+		telemetry.shutdown().await;
+		let report: Report =
+			serde_json::from_str(&received.try_recv().expect("report")).expect("report JSON");
+		assert_eq!(report.counters.len(), 1);
+		assert_eq!(
+			matches!(report.counters[0].observation, Observation::AppStarted {}),
+			app_starts
+		);
+		server.abort();
 	}
 }
 
