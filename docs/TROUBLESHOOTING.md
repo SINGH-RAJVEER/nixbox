@@ -234,9 +234,9 @@ If ordinary errors leave the terminal broken, that is a cleanup bug because `run
 
 ## The desktop GUI does not open
 
-The desktop GUI needs a running Wayland or X11 session. The Nightly flake package retries initial renderer failures once with bundled Lavapipe. If the system driver crashes during probing, start directly in software mode with `nix run github:SINGH-RAJVEER/nixbox#nixbox-nightly -- --software-rendering`. Set `VK_LOADER_DEBUG=error,warn` to see Vulkan loader diagnostics.
+The desktop GUI needs a running Wayland or X11 session. The flake packages, stable from 0.5.3 and Nightly, retry initial renderer failures once with bundled Lavapipe. If the system driver crashes during probing, start directly in software mode with `nix run github:SINGH-RAJVEER/nixbox -- --software-rendering`. Set `VK_LOADER_DEBUG=error,warn` to see Vulkan loader diagnostics.
 
-If the Vulkan loader reports a missing `GLIBC_` version from Mesa or LLVM, the host graphics driver requires a newer glibc than the GUI is using. For an unpackaged development build, update the toolchain pin with `devenv update nixpkgs`, exit the old shell, and rebuild with `just gui`. For stable 0.5.1, use the Nightly package for the bundled fallback. Keep each build on its own glibc.
+If the Vulkan loader reports a missing `GLIBC_` version from Mesa or LLVM, the host graphics driver requires a newer glibc than the GUI is using. For an unpackaged development build, update the toolchain pin with `devenv update nixpkgs`, exit the old shell, and rebuild with `just gui`. Stable packages before 0.5.3 lack the bundled fallback; update to 0.5.3 or use the Nightly package. Keep each build on its own glibc.
 
 ## The GUI rebuild fails with a sudo error
 
