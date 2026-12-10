@@ -184,6 +184,15 @@ fn context_keys(app: &App) -> &'static str {
 	}
 	match app.mode {
 		Mode::SettingsSelect
+			if app.settings_page == SettingsPage::Shortcuts
+				&& app.session.engine.config.input_mode == InputMode::Normal =>
+		{
+			"↑↓ scroll  esc back"
+		}
+		Mode::SettingsSelect if app.settings_page == SettingsPage::Shortcuts => {
+			"↑↓/j/k scroll  esc back"
+		}
+		Mode::SettingsSelect
 			if app.settings_page == SettingsPage::Main
 				&& app.session.engine.config.input_mode == InputMode::Normal =>
 		{
