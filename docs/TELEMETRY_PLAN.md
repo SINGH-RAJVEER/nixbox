@@ -1,8 +1,8 @@
 # Optional telemetry implementation plan
 
-Status: consent persistence, the typed report schema, bounded collector, GUI/TUI/CLI controls, activation instrumentation, and hosting are implemented. The receiver runs as a Cloudflare Worker at `https://telemetry.rajveer.tech/v1/telemetry`, and all new GUI/TUI/CLI builds share that recipient. Releases published before 2026-11-10 used `https://nixb.duckdns.org:58443/v1/telemetry` on a VM, which is retired; their reports are no longer received. Collection remains off by default and requires explicit consent. Automated tests inject controlled receivers; production verification uses synthetic reports sent explicitly by the maintainer.
+Status: consent persistence, the typed report schema, bounded collector, GUI/TUI/CLI controls, activation instrumentation, and hosting are implemented. The receiver runs as a Cloudflare Worker at `https://telemetry.rajveer.tech/v1/telemetry`, and all new GUI/TUI/CLI builds share that recipient. Releases published before 2026-11-10 used `https://nixb.duckdns.org:58443/v1/telemetry` on a VM, which is retired; their reports are no longer received. Fresh installs count app starts by default. Rebuild outcomes are opt-in and a master switch disables both categories. Automated tests inject controlled receivers; production verification uses synthetic reports sent explicitly by the maintainer.
 
-The shared telemetry module covers release adoption, interface usage, supported platforms, and aggregate activation outcomes. Collection remains off until explicit consent and a configured recipient both permit it. These measurements should help choose supported builds and spot changes in reported rebuild reliability.
+The shared telemetry module covers release adoption, interface usage, supported platforms, and aggregate activation outcomes. Delivery requires the master switch, an enabled category, the current disclosure version, and a configured recipient. These measurements should help choose supported builds and spot changes in reported rebuild reliability.
 
 ## Collection contract
 
@@ -30,17 +30,19 @@ Do not collect search queries, package names, installed package lists, flake URL
 
 An activation attempt covers the whole profile update or configuration rebuild. Internal subprocesses and profile follow-up steps do not each count as attempts. A failed attempt means the runner reported failure; it does not prove that files or the active system stayed unchanged. Dry runs, declined confirmations, writes with `--no-rebuild`, and profile generation/rollback commands do not produce activation observations. Missing terminal events and process crashes remain unreported.
 
-Without persistent identifiers, launch counts cannot measure unique installations, active users, or retention. Opt-in participation and delivery losses also bias the results. Report outcomes as counts of observed completed attempts, with explicit denominators. Do not present them as overall user success rates.
+Without persistent identifiers, launch counts cannot measure unique installations, active users, or retention. Optional participation and delivery losses also bias the results. Report outcomes as counts of observed completed attempts, with explicit denominators. Do not present them as overall user success rates.
 
 ## Consent and settings
 
-The serde-defaulted `TelemetrySettings` value in `nixbox-config::Config` now stores consent, with the types and policy in `crates/nixbox-config/src/telemetry.rs`:
+The serde-defaulted `TelemetrySettings` value in `nixbox-config::Config` stores collection preferences. These are the defaults when no settings file exists:
 
 ```json
 {
 	"telemetry": {
-		"enabled": false,
-		"consent_version": 0,
+		"enabled": true,
+		"app_starts": true,
+		"activation_outcomes": false,
+		"consent_version": 4,
 		"revision": 0
 	}
 }
@@ -48,11 +50,11 @@ The serde-defaulted `TelemetrySettings` value in `nixbox-config::Config` now sto
 
 `consent_version` records the disclosed collection contract. Version 4 discloses the Cloudflare recipient `https://telemetry.rajveer.tech/v1/telemetry`. Consent from versions 1 to 3 is insufficient; version 3 disclosed the retired DuckDNS recipient. Enabling through a supported control sets the current version. New categories or a new recipient require fresh consent; ordinary releases using the same contract retain the existing choice. `revision` is a local counter changed by explicit consent updates. It never leaves the machine. Pending observations from a different revision must be discarded, including after a rapid disable/enable cycle.
 
-Effective collection requires saved enablement, the current consent version, and no disabling override. Support `NIXBOX_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`. Environment variables may disable collection but may never enable it. Suppress production delivery in debug builds, automated tests, CI, and the existing `NIXBOX_VM_BUILD` workflow. Tests use an explicitly injected local receiver.
+Existing settings with telemetry off or absent stay off. Older opt-ins keep app-start counts and can opt in to rebuild outcomes individually. Effective collection requires master enablement, an enabled category, the current disclosure version, and no disabling override. Support `NIXBOX_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`. Environment variables may disable collection but may never enable it. Suppress production delivery in debug builds, automated tests, CI, and the existing `NIXBOX_VM_BUILD` workflow. Tests use an explicitly injected local receiver.
 
-`Config::save` now serializes settings updates with a shared lock, writes a synchronized temporary file, and replaces the destination atomically. Ordinary saves preserve the latest telemetry choice from disk. `Config::set_telemetry_enabled` persists explicit consent changes while preserving other saved settings, ready for GUI, TUI, and CLI controls. This prevents an older open instance from restoring consent when it saves a theme or recent search. Missing, unreadable, malformed, or unsupported consent fails closed. Invalid settings retain their existing startup error. Persistence lives in `crates/nixbox-config/src/settings.rs`.
+`Config::save` now serializes settings updates with a shared lock, writes a synchronized temporary file, and replaces the destination atomically. Ordinary saves preserve the latest telemetry choice from disk. `Config::set_telemetry_enabled` persists explicit consent changes while preserving other saved settings, ready for GUI, TUI, and CLI controls. This prevents an older open instance from restoring consent when it saves a theme or recent search. Unreadable, malformed, or unsupported settings fail closed. Invalid settings retain their existing startup error. Persistence lives in `crates/nixbox-config/src/settings.rs`.
 
-Enabling must persist successfully before a worker starts. Disabling first stops the local worker, then persists the choice. If saving fails, keep the current process disabled and show the failure; do not claim the choice was saved or that other instances have stopped. Recheck consent and its revision immediately before transmission. Never rely solely on the settings snapshot taken at startup.
+Explicit preference changes must persist successfully before a worker starts with the new settings. Disabling first stops the local worker, then persists the choice. If saving fails, keep the current process disabled and show the failure; do not claim the choice was saved or that other instances have stopped. Recheck consent and its revision immediately before transmission. Never rely solely on the settings snapshot taken at startup.
 
 ## Shared module and instrumentation
 
@@ -74,7 +76,7 @@ Do not inspect `Op`, error strings, display labels, `BuildEvent::Line`, structur
 
 ## User controls
 
-GUI Settings has a "Share basic usage data" row and an offline "Copy example report" action. TUI Settings has a Usage data page with Off, On, and a synthetic example report. Both default to Off and show the allowed categories, excluded content, effective status, and recipient. The privacy control stays usable during rebuilds and repository operations; Ctrl-S opens that page directly while a TUI repository operation is busy. Enabling is unavailable until the recipient is configured.
+GUI Settings > Privacy and TUI Settings > Usage data offer a master switch and separate options for app starts and rebuild outcomes. Turning the master switch off preserves the saved choices for both categories. Both screens show the disclosure, effective status, recipient, and an offline synthetic example. Ctrl-S opens this page directly while a TUI repository operation is busy.
 
 Extend the existing CLI configuration interface:
 
@@ -82,6 +84,8 @@ Extend the existing CLI configuration interface:
 nb config set telemetry-enabled true
 nb config set telemetry-enabled false
 nb config get telemetry-enabled
+nb config set telemetry-app-starts false
+nb config set telemetry-activation-outcomes true
 ```
 
 `set` accepts only `true` or `false` and calls the shared consent mutation function. An explicit enable command records consent without another prompt. `get` and `config show` expose the saved choice. Add `nb telemetry status` to show the effective choice and disabling reason, with `--json` support. Add `nb telemetry preview` to print a synthetic report through the real serializer, even while disabled. Neither command collects data or contacts the receiver. Include the same explanation and example in GUI/TUI settings so those users do not need the separate CLI installed.
@@ -148,7 +152,7 @@ curl --fail --include -H 'Content-Type: application/json' --data-binary @/tmp/ni
 ./manage.sh status
 ```
 
-Both HTTP requests should return 204. The second request deliberately adds synthetic counts to the receiver. It is a maintainer deployment check and does not enable collection on an installation. Release users enable it separately in Settings or with `nb config set telemetry-enabled true` after reviewing the disclosure.
+Both HTTP requests should return 204. The second request deliberately adds synthetic counts to the receiver. It is a maintainer deployment check and does not enable collection on an installation. Release users control collection separately in Settings or with the `telemetry-enabled` CLI setting.
 
 Install the supplied renewal timer after the initial certificate succeeds:
 

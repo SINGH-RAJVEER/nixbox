@@ -49,9 +49,9 @@ cargo install nixbox-tui   # installs the nixbox command
 cargo install nixbox-cli   # installs the nb command
 ```
 
-[Latest stable](https://github.com/SINGH-RAJVEER/nixbox/releases/latest) is the current stable release. [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) is the rolling prerelease for builds from `dev`. It lists the exact build tag and Nix install command. Use that version tag for pinned Nix installs or the version without the leading `v` for `cargo install nixbox --version '=VERSION'`. The page's automatic source archives use the fixed `nightly` tag. Follow the version link for the current source.
+Stable releases use plain versions such as `0.4.5`. Nightly builds from `dev` use prerelease versions such as `0.4.6-nightly.20261025.123`. Install a published nightly explicitly with `cargo install nixbox --version '=0.4.6-nightly.20261025.123'`, or pin its Nix tag with `nix profile install github:SINGH-RAJVEER/nixbox/v0.4.6-nightly.20261025.123#nixbox-nightly`. Replace the example identifier with an existing published version. Both channels support the separate `nixbox-tui` and `nixbox-cli` packages. See [release preparation](docs/DEVELOPMENT.md#release-preparation) for the `--stable` and `--nightly` versioning flags.
 
-The flake defaults to the stable GUI on Linux and the stable TUI on macOS. The unsuffixed interface outputs select stable. To run the GUI from a checkout or an exact nightly version tag, select `#nixbox-nightly`. The terminal outputs are `#nixbox-tui-stable`, `#nixbox-tui-nightly`, `#nixbox-cli-stable`, and `#nixbox-cli-nightly`.
+The flake defaults to the stable GUI on Linux. Select the GUI explicitly with `#nixbox-stable` or `#nixbox-nightly`; terminal outputs are `#nixbox-tui-stable`, `#nixbox-tui-nightly`, `#nixbox-cli-stable`, and `#nixbox-cli-nightly`. For example, `nix run .#nixbox-nightly` runs this checkout's GUI, while `nix run .` runs the pinned stable `0.4.5` GUI. The unsuffixed interface outputs select stable. On macOS, the default is the stable TUI because the GUI is not packaged there. Nightly version tags require `#nixbox-nightly` to select the nightly GUI.
 
 Run NixBox directly from its flake:
 
