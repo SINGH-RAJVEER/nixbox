@@ -15,6 +15,8 @@ mod nixos;
 #[cfg(feature = "native")]
 mod options;
 #[cfg(feature = "native")]
+mod rendering;
+#[cfg(feature = "native")]
 mod repository;
 #[cfg(feature = "native")]
 mod theme;

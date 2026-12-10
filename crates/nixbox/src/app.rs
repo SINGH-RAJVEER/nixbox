@@ -86,6 +86,8 @@ pub enum Page {
 pub struct NixboxApp {
 	pub keyboard: crate::keyboard::Keyboard,
 	pub keyboard_previous_page: Page,
+	/// Whether Settings shows its keyboard shortcuts subpage.
+	pub shortcuts_open: bool,
 	pub repository: crate::repository::RepositoryControls,
 	pub session: Session,
 	pub page: Page,
@@ -311,6 +313,7 @@ impl NixboxApp {
 			configuration_diagnostic,
 			keyboard,
 			keyboard_previous_page: Page::Packages,
+			shortcuts_open: false,
 			repository,
 			session,
 			page: Page::Packages,
@@ -379,6 +382,16 @@ impl NixboxApp {
 		}
 	}
 
+	/// Switches Settings between its main list and the shortcuts subpage.
+	pub fn show_shortcuts(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+		self.shortcuts_open = open;
+		self.keyboard
+			.settings_scroll
+			.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));
+		self.keyboard.focus.focus(window, cx);
+		cx.notify();
+	}
+
 	pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
 		if page == Page::Settings && self.page != Page::Settings {
 			self.keyboard_previous_page = self.page;
@@ -389,6 +402,7 @@ impl NixboxApp {
 		self.keyboard.selected = 0;
 		self.keyboard.choice = 0;
 		if page == Page::Settings {
+			self.shortcuts_open = false;
 			self.keyboard
 				.settings_scroll
 				.set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)));

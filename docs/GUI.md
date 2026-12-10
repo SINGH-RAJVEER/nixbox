@@ -31,9 +31,15 @@ To compile and run the native GUI from a checkout, use `just gui`. This command 
 
 The equivalent command is `devenv shell -- cargo run -p nixbox --features native`. Without `--features native`, Cargo builds the launcher for the tagged release, so it runs the published code rather than the checkout's code.
 
-If startup fails with `No GPU adapters found`, run `VK_LOADER_DEBUG=error,warn just gui` to see the Vulkan loader's errors. A `GLIBC_` version error from Mesa or LLVM means the GUI's runtime libraries are older than the host driver requires. For checkout builds, update `devenv update nixpkgs`, enter a fresh shell, and rebuild with `just gui`. The tagged release has its own pinned libraries; updating devenv does not change them. Use the native checkout build to bypass an incompatible release. Do not add another glibc to `LD_LIBRARY_PATH`.
+The flake packages, stable from 0.5.3 and Nightly, try the system graphics drivers first. If the renderer cannot initialize for the first window, NixBox starts again with Lavapipe, a CPU Vulkan driver built from the same nixpkgs as the GUI. Software rendering still requires a Wayland or X11 session and can be slower. To start directly in software mode, use:
 
-To install it through your own flake, add `inputs.nixbox.url = "github:SINGH-RAJVEER/nixbox";` and include `nixbox.packages.${pkgs.stdenv.hostPlatform.system}.default` in `environment.systemPackages` or `home.packages`. Here `nixbox` is the input available in the enclosing `outputs` function. The package wraps the binary with `gh`, `git`, and `nix` on `PATH`, and the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`. It runs on Wayland and X11 and needs a working Vulkan driver.
+```sh
+nix run github:SINGH-RAJVEER/nixbox -- --software-rendering
+```
+
+Stable packages before 0.5.3 and ordinary Cargo builds lack the bundled driver. See [GUI startup troubleshooting](TROUBLESHOOTING.md#the-desktop-gui-does-not-open) for those builds.
+
+To install it through your own flake, add `inputs.nixbox.url = "github:SINGH-RAJVEER/nixbox";` and include `nixbox.packages.${pkgs.stdenv.hostPlatform.system}.default` in `environment.systemPackages` or `home.packages`. Here `nixbox` is the input available in the enclosing `outputs` function. The package wraps the binary with `gh`, `git`, and `nix` on `PATH`, and the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`.
 
 ## Pages
 
@@ -49,7 +55,7 @@ The GUI uses [GPUI Kit](https://gpui-kit.com/) components for tabs, buttons, inp
 | Queue | The running rebuild and every op waiting behind it. An op can be dropped before it runs, and Apply now restarts a queue left paused by a cancelled rebuild. |
 | Build | The output of the current or most recent rebuild, with a Cancel button while one runs and an Update system button otherwise. The Build tab shows a spinner while a rebuild runs, and a notification appears when it ends. |
 | Version control | Changed files and their full diff beside an editable commit message, local commits, explicit pushes, and optional GitHub repository creation. |
-| Settings | Grouped into sections separated by rules, each noting whether it is shared with the terminal UI and CLI or desktop-only. Nix configuration holds the configuration directory, host or output, install target, channel, and dendritic detection; Interface holds input mode and theme; Desktop window holds tab labels and the close button; then Privacy, Terminal applications, and Keyboard shortcuts. Lock notes appear only while a control is locked. Saved to `~/.config/nixbox/settings.json`. |
+| Settings | Grouped into sections separated by rules, each noting whether it is shared with the terminal UI and CLI or desktop-only. Nix configuration holds the configuration directory, host or output, install target, channel, and dendritic detection; Interface holds input mode and theme; Desktop window holds tab labels and the close button; then Privacy, Terminal applications, and Keyboard shortcuts, whose **Edit shortcuts** button opens the shortcut editor as a separate subpage. Lock notes appear only while a control is locked. Saved to `~/.config/nixbox/settings.json`. |
 
 Zoom scales text and layout together, carries across theme changes, and resets when the GUI restarts.
 
@@ -114,7 +120,7 @@ Settings has the same Normal/Vim input mode choice as the TUI. Normal mode types
 
 Vim editing includes i/a/I/A for insertion, h/l and arrows for movement, w/b/e and W/B/E for word/WORD motions, 0/$ for the start/end, v for inclusive Visual selection, x or d for deleting that selection, c for changing it, x for deleting a character, D for deleting to the end, and dd for clearing the input. On the Options page, w applies staged changes in Normal mode and moves by word in Visual mode. Esc also clears the flake output highlight, returns from Options or Settings, or leaves another text field; it does not quit the GUI.
 
-Edit any shortcut under **Settings > Keyboard shortcuts**. Separate alternatives with commas, such as `ctrl-f, f2`, and sequence keys with spaces, such as `d d`. Uppercase letters mean Shift. Clear a field to disable the action. Enter or **Apply** saves the binding immediately; **Reset** restores its default. Invalid keys and overlapping bindings are refused, including prefixes of another sequence. The status line explains the conflict. Page-specific actions take precedence over Vim motions, matching the TUI.
+Edit any shortcut under **Settings > Keyboard shortcuts > Edit shortcuts**, a subpage of Settings; Esc or its **Settings** button returns to the main list. Separate alternatives with commas, such as `ctrl-f, f2`, and sequence keys with spaces, such as `d d`. Uppercase letters mean Shift. Clear a field to disable the action. Enter or **Apply** saves the binding immediately; **Reset** restores its default. Invalid keys and overlapping bindings are refused, including prefixes of another sequence. The status line explains the conflict. Page-specific actions take precedence over Vim motions, matching the TUI.
 
 Bindings persist as `gui_shortcuts` overrides in `settings.json` and take effect without restarting. These overrides apply only to the GUI; `input_mode` is shared with the TUI.
 

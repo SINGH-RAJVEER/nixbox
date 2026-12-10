@@ -6,6 +6,11 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 - [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) lists the current nightly build and its exact installation tag.
 
+## 0.5.3 - 2026-12-10
+
+- Keyboard shortcuts moved to their own Settings subpage. In the GUI, **Settings > Keyboard shortcuts > Edit shortcuts** opens the shortcut editor, and Esc returns to Settings. The TUI settings menu has a new **Shortcuts** entry listing the terminal key bindings for the current input mode.
+- The GUI flake package retries with bundled Lavapipe, a CPU Vulkan driver, when the system graphics driver cannot start the first window. Pass `--software-rendering` to start in software mode directly.
+
 ## 0.5.2 - 2026-12-05
 
 - Added separate app-start and rebuild-outcome telemetry controls in the GUI, TUI, and CLI. Fresh installs count app starts by default, rebuild outcomes require opt-in, and the master switch disables both. Existing opt-outs stay off.
