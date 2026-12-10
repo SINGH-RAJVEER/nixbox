@@ -7,7 +7,7 @@ let
 			stable = packages."${package}-stable";
 			nightly = packages."${package}-nightly";
 		in
-		stable.version == "0.5.2"
+		stable.version == "0.5.3"
 		&& nightly.version == nightlyVersion
 		&& stable.src != nightly.src
 		&& packages.${package}.drvPath == stable.drvPath
