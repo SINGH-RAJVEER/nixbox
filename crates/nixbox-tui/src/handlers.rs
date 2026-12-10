@@ -278,8 +278,11 @@ fn handle_settings_select(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
 
 fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 	match page {
-		SettingsPage::Main => 6,
+		SettingsPage::Main => 7,
 		SettingsPage::Configurations => app.configuration_choices.len().max(1),
+		SettingsPage::Shortcuts => {
+			crate::shortcuts::lines(app.session.engine.config.input_mode).len()
+		}
 		SettingsPage::InputMode => INPUT_MODES.len(),
 		SettingsPage::Theme => theme::ALL.len(),
 		SettingsPage::Target => TARGETS.len(),
@@ -301,7 +304,8 @@ fn select_setting(app: &mut App) {
 			2 => SettingsPage::Target,
 			3 => SettingsPage::Channel,
 			4 => SettingsPage::Telemetry,
-			_ => SettingsPage::Configurations,
+			5 => SettingsPage::Configurations,
+			_ => SettingsPage::Shortcuts,
 		};
 		app.settings_cursor = match app.settings_page {
 			SettingsPage::InputMode => INPUT_MODES
@@ -324,9 +328,17 @@ fn select_setting(app: &mut App) {
 				.position(|choice| choice.selected(&app.session.engine.config))
 				.unwrap_or(0),
 			SettingsPage::Telemetry => usize::from(app.session.engine.config.telemetry.enabled),
-			SettingsPage::TelemetryPreview => 0,
+			SettingsPage::TelemetryPreview | SettingsPage::Shortcuts => 0,
 		};
-		app.status = "↑/↓ select  ·  Enter confirm  ·  Esc back".into();
+		app.status = if app.settings_page == SettingsPage::Shortcuts {
+			"Keyboard shortcuts for the current input mode. Esc returns.".into()
+		} else {
+			"↑/↓ select  ·  Enter confirm  ·  Esc back".into()
+		};
+		return;
+	}
+	// The shortcut reference is read-only; Enter does nothing there.
+	if app.settings_page == SettingsPage::Shortcuts {
 		return;
 	}
 	if app.settings_page == SettingsPage::TelemetryPreview {
@@ -412,7 +424,10 @@ fn select_setting(app: &mut App) {
 			app.session.engine.config.channel = CHANNELS[app.settings_cursor].to_string();
 			format!("Channel set to {}.", app.session.engine.config.channel)
 		}
-		SettingsPage::Main | SettingsPage::Telemetry | SettingsPage::TelemetryPreview => {
+		SettingsPage::Main
+		| SettingsPage::Telemetry
+		| SettingsPage::TelemetryPreview
+		| SettingsPage::Shortcuts => {
 			unreachable!()
 		}
 	};
@@ -450,6 +465,7 @@ fn settings_main_index(page: SettingsPage) -> usize {
 		SettingsPage::Channel => 3,
 		SettingsPage::Telemetry | SettingsPage::TelemetryPreview => 4,
 		SettingsPage::Configurations => 5,
+		SettingsPage::Shortcuts => 6,
 	}
 }
 
@@ -972,7 +988,11 @@ mod tests {
 			SettingsPage::Channel,
 		];
 
-		for (index, page) in pages.into_iter().enumerate() {
+		for (index, page) in pages
+			.into_iter()
+			.enumerate()
+			.chain([(6, SettingsPage::Shortcuts)])
+		{
 			app.settings_page = SettingsPage::Main;
 			app.settings_cursor = index;
 			select_setting(&mut app);

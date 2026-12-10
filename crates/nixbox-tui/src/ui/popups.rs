@@ -12,7 +12,7 @@ pub(super) fn draw_settings_popup(f: &mut Frame, app: &App) {
 	let area = f.area();
 	let popup_width: u16 = if matches!(
 		app.settings_page,
-		SettingsPage::Telemetry | SettingsPage::TelemetryPreview
+		SettingsPage::Telemetry | SettingsPage::TelemetryPreview | SettingsPage::Shortcuts
 	) {
 		76
 	} else {
@@ -87,6 +87,7 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 						.or(app.session.engine.config.home_configuration.as_deref())
 						.unwrap_or("Select output")
 				),
+				format!("  {:<12} {}  >", "Shortcuts", "View"),
 			],
 			selected,
 		),
@@ -170,6 +171,11 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			));
 			(" Usage data ", labels, selected)
 		}
+		SettingsPage::Shortcuts => (
+			" Keyboard shortcuts ",
+			crate::shortcuts::lines(app.session.engine.config.input_mode),
+			selected,
+		),
 		SettingsPage::TelemetryPreview => (
 			" Synthetic example, nothing sent ",
 			nixbox_core::telemetry::preview()

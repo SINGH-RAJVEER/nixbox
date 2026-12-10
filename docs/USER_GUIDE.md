@@ -163,6 +163,7 @@ The settings UI changes these values:
 - `Target` selects Home Manager or NixOS for new installs.
 - `Channel` selects `nixpkgs-26.05` or `nixpkgs-unstable` for live-search fallback.
 - `Usage data` has a master switch, independent options for app starts and rebuild outcomes, and an offline example. Fresh installs count app starts by default. Rebuild outcomes require enabling their option. Choose Off to stop all collection. During a repository operation, Ctrl-S opens this page directly.
+- `Shortcuts` opens a read-only list of the terminal key bindings, grouped by tab and limited to the current input mode. `Up` and `Down` scroll it; `Esc` returns to the settings menu.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.
 
