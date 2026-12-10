@@ -53,6 +53,7 @@ pub(crate) enum SettingsPage {
 	Telemetry,
 	TelemetryPreview,
 	Configurations,
+	Shortcuts,
 }
 
 /// The queue holds core ops verbatim, so what the TUI schedules is exactly
