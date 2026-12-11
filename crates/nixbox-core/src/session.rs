@@ -16,11 +16,13 @@ use std::sync::{Arc, Mutex};
 
 use nixbox_config::Target;
 use nixbox_nix::build::BuildEvent;
+use nixbox_nix::nix_log::NixLog;
 use nixbox_nix::scan::ScanTarget;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::engine::Engine;
+use crate::failure::{self, FailedRebuild, HeldBack, Remedy};
 use crate::op::Op;
 use crate::progress::{BuildProgress, Outcome};
 use crate::quick::{self, QuickInstall, QuickResult, QuickStep};
@@ -31,6 +33,9 @@ use crate::telemetry::{self, ActivationAttempt, Telemetry};
 
 /// Lines kept in the build log. Older lines are dropped first.
 pub const LOG_LIMIT: usize = 1000;
+
+/// The most nix errors one rebuild keeps for classifying its failure.
+const ERROR_LIMIT: usize = 32;
 
 /// The label of a [`Session::start_update`] rebuild.
 pub const UPDATE_LABEL: &str = "update the system";
@@ -117,6 +122,14 @@ pub struct Session {
 	/// The last rebuild failure, kept across launches until a rebuild
 	/// succeeds.
 	pub last_error: Option<String>,
+	/// Why the last rebuild failed, when the error is one nixbox knows.
+	/// [`Session::remedies`] lists what can be done about it.
+	pub last_failure: Option<FailedRebuild>,
+	/// Packages taken out of their manifest by [`Remedy::HoldBack`]. A
+	/// successful rebuild of their target writes them back.
+	pub held_back: Vec<HeldBack>,
+	/// Every error nix printed during the current rebuild, oldest first.
+	errors: Vec<String>,
 	/// Targets whose configuration has quick-installed changes no rebuild
 	/// has activated yet, oldest first. [`Session::sync`] rebuilds them.
 	pub unsynced: Vec<Target>,
@@ -148,6 +161,9 @@ impl Session {
 			log: Vec::new(),
 			progress: BuildProgress::default(),
 			last_error: None,
+			last_failure: None,
+			held_back: Vec::new(),
+			errors: Vec::new(),
 			unsynced: Vec::new(),
 			quick_installs: Vec::new(),
 			build: None,
@@ -292,9 +308,109 @@ impl Session {
 
 	/// Forgets the last rebuild failure once the user has seen it.
 	pub fn dismiss_error(&mut self) {
-		if self.last_error.take().is_some() {
+		let failure = self.last_failure.take();
+		if self.last_error.take().is_some() || failure.is_some() {
 			self.persist();
 		}
+	}
+
+	/// What can be done about the last failed rebuild, best first.
+	#[must_use]
+	pub fn remedies(&self) -> Vec<Remedy> {
+		self.last_failure
+			.as_ref()
+			.map(|failed| failure::remedies(&self.engine, failed))
+			.unwrap_or_default()
+	}
+
+	/// Carries out `remedy`. Allowing a package queues the settings change,
+	/// which rebuilds its target; holding one back takes it out of the
+	/// manifest and rebuilds straight away. The failed batch is already in
+	/// the manifest, so neither runs its ops again.
+	pub fn apply_remedy(&mut self, remedy: Remedy) -> Result<Enqueued, String> {
+		match remedy {
+			Remedy::Allow { scope, changes } => {
+				self.last_failure = None;
+				Ok(self.enqueue(Op::SetOptions { changes, scope }))
+			}
+			Remedy::HoldBack { scope, package } => {
+				if self.is_building() {
+					return Err("Wait for the running rebuild to end first.".into());
+				}
+				// Without the context the held-back record could not be
+				// saved, and the package would vanish from the manifest.
+				if !self.context_available() {
+					return Err(
+						"The configuration identity changed; select its target first.".into(),
+					);
+				}
+				if !self.engine.manifest_for_mut(scope).remove(&package) {
+					return Err(format!(
+						"{package} is not in the {} manifest.",
+						scope.label()
+					));
+				}
+				if let Err(error) = self.engine.write_manifest(scope) {
+					self.engine.manifest_for_mut(scope).add(&package);
+					return Err(format!("Could not leave out {package}: {error:#}"));
+				}
+				self.held_back.push(HeldBack {
+					scope,
+					package: package.clone(),
+				});
+				self.last_failure = None;
+				let label = format!("rebuild {} without {package}", scope.label());
+				// Starting clears the log, so the note follows it.
+				self.start_rebuild(scope, label.clone());
+				if !self.is_building() {
+					self.held_back.pop();
+					self.engine.manifest_for_mut(scope).add(&package);
+					let _ = self.engine.write_manifest(scope);
+					return Err(self
+						.last_error
+						.clone()
+						.unwrap_or_else(|| format!("Could not start {label}.")));
+				}
+				self.log.push(format!(
+					"Left {package} out of the {} manifest; it goes back once this rebuild succeeds.",
+					scope.label()
+				));
+				Ok(Enqueued::Started(label))
+			}
+		}
+	}
+
+	/// Writes every package held back from `scope` into its manifest again,
+	/// without rebuilding. The next rebuild of `scope` includes them.
+	pub fn restore_held_back(&mut self, scope: Target) {
+		let (restored, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_back)
+			.into_iter()
+			.partition(|held| held.scope == scope);
+		self.held_back = kept;
+		if restored.is_empty() {
+			return;
+		}
+		for held in &restored {
+			self.engine.manifest_for_mut(scope).add(&held.package);
+		}
+		let names: Vec<&str> = restored.iter().map(|held| held.package.as_str()).collect();
+		match self.engine.write_manifest(scope) {
+			Ok(_) => self.log.push(format!(
+				"Added {} back to the {} manifest. The next rebuild includes {}.",
+				names.join(", "),
+				scope.label(),
+				if names.len() == 1 { "it" } else { "them" },
+			)),
+			Err(error) => {
+				self.log.push(format!(
+					"Could not add {} back to the {} manifest: {error:#}",
+					names.join(", "),
+					scope.label()
+				));
+				self.held_back.extend(restored);
+			}
+		}
+		self.persist();
 	}
 
 	/// Takes the oldest scope in the queue, writes all of its ops, and starts
@@ -525,6 +641,7 @@ impl Session {
 		}
 		let (cancel_tx, cancel_rx) = oneshot::channel();
 		self.log.clear();
+		self.errors.clear();
 		self.progress.start(&label);
 		let syncs = match activation {
 			crate::Activation::Packages => Vec::new(),
@@ -608,17 +725,32 @@ impl Session {
 		match event {
 			BuildEvent::Line(line) => {
 				self.progress.on_line(&line);
+				let trimmed = line.trim_start();
+				if trimmed.starts_with("error:") || trimmed.starts_with("Existing file") {
+					self.push_error(line.clone());
+				}
 				self.push_log(line);
 				None
 			}
 			BuildEvent::Nix(log) => {
 				self.progress.on_nix(&log);
+				if let NixLog::Message { level: 0, text } = &log {
+					self.push_error(text.clone());
+				}
 				for line in log.plain_lines() {
 					self.push_log(line);
 				}
 				None
 			}
 			BuildEvent::Finished(result) => {
+				let scope = self.build.as_ref().map(|build| build.scope);
+				// A quick install changes the profile, not the configuration,
+				// so it says nothing about packages held back from it.
+				let rebuilt = self
+					.build
+					.as_ref()
+					.filter(|build| build.quick.is_none())
+					.map(|build| build.scope);
 				self.progress.finish(if result.is_ok() {
 					Outcome::Succeeded
 				} else {
@@ -632,6 +764,10 @@ impl Session {
 				let ended = match result {
 					Ok(()) => {
 						self.last_error = None;
+						self.last_failure = None;
+						if let Some(scope) = rebuilt {
+							self.restore_held_back(scope);
+						}
 						self.engine.refresh_externals();
 						self.persist();
 						let next = self.drain();
@@ -644,6 +780,11 @@ impl Session {
 					}
 					Err(error) => {
 						self.last_error = Some(format!("{label}: {error}"));
+						self.last_failure = scope.and_then(|scope| {
+							nixbox_nix::failure::classify(&self.errors)
+								.map(|failure| FailedRebuild { scope, failure })
+						});
+						self.errors.clear();
 						self.persist();
 						BuildEnded::Failed {
 							label,
@@ -657,6 +798,7 @@ impl Session {
 			BuildEvent::Cancelled => {
 				self.progress.finish(Outcome::Cancelled);
 				let (label, _) = self.finish_build(telemetry::Outcome::Cancelled);
+				self.errors.clear();
 				self.persist();
 				Some(BuildEnded::Cancelled {
 					label,
@@ -686,6 +828,12 @@ impl Session {
 				.retain(|entry| !build.cleanup.contains(&entry.element));
 		}
 		(build.label, build.syncing)
+	}
+
+	fn push_error(&mut self, text: String) {
+		if self.errors.len() < ERROR_LIMIT {
+			self.errors.push(text);
+		}
 	}
 
 	fn push_log(&mut self, line: String) {
@@ -719,6 +867,8 @@ impl Session {
 			return Restored::Nothing;
 		}
 		self.last_error = saved.last_error;
+		self.last_failure = saved.last_failure;
+		self.held_back = saved.held_back;
 		self.queue.extend(saved.pending_queue);
 
 		if let Some(ip) = saved.in_progress {
@@ -804,6 +954,8 @@ impl Session {
 			last_error: self.last_error.clone(),
 			unsynced: self.unsynced.clone(),
 			quick_installs: self.quick_installs.clone(),
+			last_failure: self.last_failure.clone(),
+			held_back: self.held_back.clone(),
 		};
 		let _ = snapshot.save();
 	}
@@ -984,6 +1136,44 @@ mod tests {
 		let _cancel = session.fake_build(Target::HomeManager, "apply 2");
 		session.on_build_event(BuildEvent::Finished(Ok(())));
 		assert!(session.last_error.is_none());
+	}
+
+	#[test]
+	fn a_held_back_package_returns_after_the_rebuild_without_it_succeeds() {
+		use crate::failure::Remedy;
+		use nixbox_nix::nix_log::NixLog;
+
+		let dir = temp_dir("session-hold-back");
+		let mut session = session(dir.config());
+		session
+			.engine
+			.manifest_for_mut(Target::NixosSystem)
+			.add("discord");
+		let _cancel = session.fake_build(Target::NixosSystem, "apply 1");
+		session.on_build_event(BuildEvent::Nix(NixLog::Message {
+			level: 0,
+			text: "error: Refusing to evaluate package 'discord-1.0.171' in /nix/store/x/metadata.nix:68 because it has an unfree license (‘unfree’)".into(),
+		}));
+		session.on_build_event(BuildEvent::Finished(Err("exit 1".into())));
+
+		let remedies = session.remedies();
+		assert_eq!(remedies.len(), 2);
+		assert!(matches!(remedies[0], Remedy::Allow { .. }));
+		let hold = remedies[1].clone();
+		assert!(matches!(
+			session.apply_remedy(hold),
+			Ok(Enqueued::Started(label)) if label.ends_with("without discord")
+		));
+		assert!(!session.engine.is_tracked("discord", Target::NixosSystem));
+		assert_eq!(session.held_back.len(), 1);
+
+		session.on_build_event(BuildEvent::Finished(Ok(())));
+		assert!(session.engine.is_tracked("discord", Target::NixosSystem));
+		assert!(session.held_back.is_empty());
+		let written =
+			std::fs::read_to_string(session.engine.config.managed_file_for(Target::NixosSystem))
+				.expect("manifest written back");
+		assert!(written.contains("discord"));
 	}
 
 	#[test]
