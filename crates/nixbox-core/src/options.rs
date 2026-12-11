@@ -311,7 +311,8 @@ impl Engine {
 			self.settings_for_mut(scope)
 				.apply(&change.path, change.value.as_ref());
 		}
-		let file = SettingsFile::new(self.config.settings_file_for(scope));
+		let file = SettingsFile::new(self.config.settings_file_for(scope))
+			.with_format(self.config.nix_format);
 		file.write(self.settings_for(scope))?;
 		for change in changes {
 			reporter.info(format!("Set {} ({}).", change.label(), scope.label()));
@@ -364,7 +365,12 @@ mod tests {
 	#[test]
 	fn setting_options_writes_the_settings_module_and_imports_it() {
 		let dir = temp_dir("settings-apply");
-		let config = dir.config();
+		let mut config = dir.config();
+		config.nix_format = nixbox_config::NixFormat {
+			indent: nixbox_config::IndentStyle::Spaces,
+			indent_width: 3,
+			max_blank_lines: 0,
+		};
 		std::fs::write(
 			config.main_file_for(Target::HomeManager),
 			"{ pkgs, ... }:\n{\n  imports = [\n    ./other.nix\n  ];\n}\n",
@@ -402,7 +408,7 @@ mod tests {
 
 		let written =
 			std::fs::read_to_string(config.settings_file_for(Target::HomeManager)).unwrap();
-		assert!(written.contains("\tprograms.git.lfs.enable = true;\n"));
+		assert!(written.contains("\n   programs.git.lfs.enable = true;\n"));
 		assert!(!written.contains("ignores"));
 		let reloaded = SettingsFile::new(config.settings_file_for(Target::HomeManager))
 			.load()

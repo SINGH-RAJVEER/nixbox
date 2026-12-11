@@ -2,6 +2,7 @@ pub mod build;
 pub mod dendritic;
 pub mod failure;
 pub mod flakes;
+pub mod format;
 pub mod hardware;
 pub mod manifest;
 pub mod nix_log;

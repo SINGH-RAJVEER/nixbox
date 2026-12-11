@@ -4671,9 +4671,11 @@ version = "0.5.1"
 dependencies = [
  "anyhow",
  "libc",
+ "nixbox-config",
  "rnix",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tracing",

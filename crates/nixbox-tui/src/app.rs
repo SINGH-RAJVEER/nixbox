@@ -11,7 +11,7 @@ use crossterm::terminal::{
 	EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use futures::StreamExt;
-use nixbox_config::{DEFAULT_CHANNEL, InputMode, Target};
+use nixbox_config::{DEFAULT_CHANNEL, IndentStyle, InputMode, Target};
 use nixbox_core::{Engine, InstalledFlake, ManagedPackage, Session};
 use nixbox_nix::{
 	Manifest,
@@ -36,6 +36,21 @@ use crate::vim::VimInput;
 pub(crate) const CHANNELS: &[&str] = &[DEFAULT_CHANNEL, "nixpkgs-unstable"];
 pub(crate) const INPUT_MODES: &[InputMode] = &[InputMode::Vim, InputMode::Normal];
 pub(crate) const TARGETS: &[Target] = &[Target::HomeManager, Target::NixosSystem];
+/// Indentation presets for the Nix files nixbox manages. `nb config` reaches
+/// every width.
+pub(crate) const NIX_INDENTS: &[(IndentStyle, u8)] = &[
+	(IndentStyle::Tabs, 4),
+	(IndentStyle::Spaces, 2),
+	(IndentStyle::Spaces, 4),
+	(IndentStyle::Spaces, 8),
+];
+
+pub(crate) fn nix_indent_label(indent: IndentStyle, width: u8) -> String {
+	match indent {
+		IndentStyle::Tabs => "Tabs".into(),
+		IndentStyle::Spaces => format!("{width} spaces"),
+	}
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -53,6 +68,7 @@ pub(crate) enum SettingsPage {
 	Telemetry,
 	TelemetryPreview,
 	Configurations,
+	NixIndent,
 }
 
 /// The queue holds core ops verbatim, so what the TUI schedules is exactly
