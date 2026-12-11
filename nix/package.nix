@@ -198,7 +198,7 @@ craneLib.buildPackage (
 				else
 					"Command-line package manager for NixOS and Home Manager";
 			homepage = "https://github.com/SINGH-RAJVEER/nixbox";
-			license = lib.licenses.asl20;
+			license = lib.licenses.gpl3Plus;
 			mainProgram = binary;
 			platforms = if gui then lib.platforms.linux else lib.platforms.unix;
 		};
