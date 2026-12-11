@@ -39,7 +39,7 @@ pub use op::{
 };
 pub use options::{OptionChange, load_options};
 pub use profile::Activation;
-pub use quick::QuickInstall;
+pub use quick::{QuickInstall, QuickState};
 pub use rebuild::{Escalation, HOME_FALLBACK_NOTE, RebuildCommand};
 pub use report::{LogReporter, Reporter, SilentReporter};
 pub use session::{BuildEnded, Enqueued, Restored, Session};

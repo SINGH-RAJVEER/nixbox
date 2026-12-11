@@ -39,9 +39,14 @@ pub struct PersistedState {
 	#[serde(default)]
 	pub last_error: Option<String>,
 	/// Targets whose configuration holds quick-installed changes that no
-	/// rebuild has activated yet.
+	/// rebuild has activated yet. Read and written through
+	/// [`crate::quick::QuickState`].
 	#[serde(default)]
 	pub unsynced: Vec<Target>,
+	/// The configuration `unsynced` belongs to, separate from `context`,
+	/// which binds queued work.
+	#[serde(default)]
+	pub unsynced_context: Option<ConfigurationIdentity>,
 	/// Entries nixbox added to the user's profile, removed again on sync.
 	#[serde(default)]
 	pub quick_installs: Vec<crate::quick::QuickInstall>,

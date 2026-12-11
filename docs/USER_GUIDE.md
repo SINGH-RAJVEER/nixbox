@@ -102,7 +102,7 @@ The tab never changes the install target. A finished rebuild invalidates the sch
 
 ### Building
 
-The Building tab shows stdout and stderr from the active rebuild. NixBox retains the latest 1,000 lines in memory. Press `u`, when no rebuild is running, to update every flake input and rebuild the system: NixOS, then a standalone Home Manager configuration if the flake has one. See [Updating the system](CLI.md#updating-the-system). Press `c` to cancel the active process group. Cancellation sends `SIGTERM`, waits up to three seconds, and then sends `SIGKILL` if the process has not exited.
+The Building tab shows stdout and stderr from the active rebuild or quick install. NixBox retains the latest 1,000 lines in memory. Press `u`, when no rebuild is running, to update every flake input and rebuild the system: NixOS, then a standalone Home Manager configuration if the flake has one. See [Updating the system](CLI.md#updating-the-system). When [quick install](QUICK_INSTALL.md) has left changes waiting for a rebuild, the tab is labelled `(unsynced)` and `s` runs Sync system, rebuilding each unsynced target. Press `c` to cancel the active process group. Cancellation sends `SIGTERM`, waits up to three seconds, and then sends `SIGKILL` if the process has not exited.
 
 ### Queue
 
@@ -165,6 +165,7 @@ The settings UI changes these values:
 - `Usage data` shows the optional collection disclosure, saved choice, effective status, recipient, and an offline example. It defaults to Off. On explicitly consents to sending the disclosed counts to `https://telemetry.rajveer.tech/v1/telemetry`; development builds continue to suppress delivery. During a repository operation, Ctrl-S opens this privacy page directly so collection can still be disabled.
 - In Experimental, enable **Configuration migration**, open **Preview configuration migration**, and review the tree. Choose **Verify preview**, then **Migrate and rebuild** for the selected install target.
 - `Shortcuts` opens a read-only list of the terminal key bindings, grouped by tab and limited to the current input mode. `Up` and `Down` scroll it; `Esc` returns to the settings menu.
+- `Experimental` holds features that may change or go away. `Enter` on its `Quick install` option turns [quick install](QUICK_INSTALL.md) on or off. Package changes then go to your profile with `nix profile` and into the configuration, and the rebuild waits for Sync system.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.
 

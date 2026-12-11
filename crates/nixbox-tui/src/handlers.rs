@@ -285,19 +285,14 @@ fn handle_settings_select(
 	}
 }
 
-const CONFIG_MIGRATION_ROW: usize = 0;
-const OPEN_MIGRATION_ROW: usize = 1;
+const QUICK_INSTALL_ROW: usize = 0;
+const CONFIG_MIGRATION_ROW: usize = 1;
+const OPEN_MIGRATION_ROW: usize = 2;
 
 fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 	match page {
-		SettingsPage::Main => 9,
-		SettingsPage::Experimental => {
-			if app.session.engine.config.config_migration {
-				2
-			} else {
-				1
-			}
-		}
+		SettingsPage::Main => 8,
+		SettingsPage::Experimental => 2 + usize::from(app.session.engine.config.config_migration),
 		SettingsPage::Migration => crate::migration::ACTIONS + app.migration.lines().len(),
 		SettingsPage::Configurations => app.configuration_choices.len().max(1),
 		SettingsPage::Shortcuts => {
@@ -318,10 +313,6 @@ fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 
 fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	if app.settings_page == SettingsPage::Main {
-		if app.settings_cursor == QUICK_INSTALL_ROW {
-			toggle_quick_install(app);
-			return;
-		}
 		app.settings_page = match app.settings_cursor {
 			0 => SettingsPage::InputMode,
 			1 => SettingsPage::Theme,
@@ -329,7 +320,7 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 			3 => SettingsPage::Channel,
 			4 => SettingsPage::Telemetry,
 			5 => SettingsPage::Configurations,
-			7 => SettingsPage::Experimental,
+			6 => SettingsPage::Experimental,
 			_ => SettingsPage::Shortcuts,
 		};
 		app.settings_cursor = match app.settings_page {
@@ -368,6 +359,7 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	// Experimental switches toggle in place, like the telemetry options.
 	if app.settings_page == SettingsPage::Experimental {
 		match app.settings_cursor {
+			QUICK_INSTALL_ROW => toggle_quick_install(app),
 			CONFIG_MIGRATION_ROW => toggle_config_migration(app),
 			OPEN_MIGRATION_ROW if app.session.engine.config.config_migration => {
 				app.settings_page = SettingsPage::Migration;
@@ -484,9 +476,6 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	app.settings_cursor = settings_main_index(page);
 }
 
-/// The Settings row that switches quick installs on and off in place.
-const QUICK_INSTALL_ROW: usize = 6;
-
 fn toggle_quick_install(app: &mut App) {
 	let config = &mut app.session.engine.config;
 	config.quick_install = !config.quick_install;
@@ -549,8 +538,8 @@ fn settings_main_index(page: SettingsPage) -> usize {
 		SettingsPage::Channel => 3,
 		SettingsPage::Telemetry | SettingsPage::TelemetryPreview => 4,
 		SettingsPage::Configurations => 5,
-		SettingsPage::Experimental | SettingsPage::Migration => 7,
-		SettingsPage::Shortcuts => 8,
+		SettingsPage::Experimental | SettingsPage::Migration => 6,
+		SettingsPage::Shortcuts => 7,
 	}
 }
 
@@ -1074,12 +1063,13 @@ mod tests {
 			SettingsPage::Theme,
 			SettingsPage::Target,
 			SettingsPage::Channel,
+			SettingsPage::Telemetry,
+			SettingsPage::Configurations,
+			SettingsPage::Experimental,
+			SettingsPage::Shortcuts,
 		];
 
-		for (index, page) in pages.into_iter().enumerate().chain([
-			(7, SettingsPage::Experimental),
-			(8, SettingsPage::Shortcuts),
-		]) {
+		for (index, page) in pages.into_iter().enumerate() {
 			app.settings_page = SettingsPage::Main;
 			app.settings_cursor = index;
 			select_setting(&mut app, &tokio::sync::mpsc::channel(1).0);

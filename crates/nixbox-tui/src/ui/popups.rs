@@ -93,15 +93,6 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 						.or(app.session.engine.config.home_configuration.as_deref())
 						.unwrap_or("Select output")
 				),
-				format!(
-					"  {:<13} {}",
-					"Quick install",
-					if app.session.engine.config.quick_install {
-						"On"
-					} else {
-						"Off"
-					}
-				),
 				format!("  {:<12} {}  >", "Experimental", "View"),
 				format!("  {:<12} {}  >", "Shortcuts", "View"),
 			],
@@ -186,16 +177,19 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			(" Share basic usage data ", labels, selected)
 		}
 		SettingsPage::Experimental => {
-			let mut labels = vec![option_label(
-				"Configuration migration",
-				app.session.engine.config.config_migration,
-			)];
+			let mut labels = vec![
+				option_label("Quick install", app.session.engine.config.quick_install),
+				option_label(
+					"Configuration migration",
+					app.session.engine.config.config_migration,
+				),
+			];
 			if app.session.engine.config.config_migration {
 				labels.push("  Preview configuration migration  >".into());
 			}
 			labels.push(String::new());
 			labels.extend(wrap(
-				"Experimental: may change or go away. Shared with the GUI and nb. Enter toggles.",
+				"Quick install applies package changes to your profile and defers the rebuild. Press s on the Building tab to sync.",
 				68,
 			));
 			(" Experimental ", labels, selected)
