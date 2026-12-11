@@ -6,6 +6,22 @@ NixBox owns every file whose first line is `# Managed by nixbox. Do not edit by 
 
 NixBox also edits the target's main module to add an import and may edit `flake.nix` during flake-module installation. Those user-owned files are changed in place. NixBox does not create backups and does not roll changes back after a failed rebuild. Commit the configuration repository before performing a large migration or flake installation.
 
+## Formatting
+
+NixBox formats every generated file it writes. The `nix_format` setting controls the style:
+
+- `indent`: `tabs`, the default, or `spaces`.
+- `indent_width`: spaces per level from 1 to 8 when `indent` is `spaces`. Defaults to 4. Tabs ignore it.
+- `max_blank_lines`: the most consecutive blank lines kept, from 0 to 3. Defaults to 1.
+
+The formatter re-indents each line from the Nix syntax tree, trims trailing whitespace, limits blank lines, and ends the file with one newline. It never joins or splits lines, so the marker comments NixBox reads back stay in place. It copies the inside of multi-line strings, such as the activation scripts in profile modules, and block comments byte for byte, because Nix treats whitespace there as part of the value. In a space-indented file those lines keep their tabs.
+
+Formatting never changes what a file evaluates to. If the formatted text does not parse, or differs from the original in anything but whitespace, NixBox writes the unformatted text. The default style reproduces the output of earlier releases exactly, so upgrading changes no files.
+
+A new style applies the next time a package, flake output, setting, or profile change writes each generated file. Changing it does not rewrite files by itself, and the one-time upgrades NixBox runs at startup still write the default tab style. In the supported dendritic layout, the style formats the module body and the two lines NixBox wraps around it.
+
+The formatter touches only files NixBox owns. Your `flake.nix`, main modules, and the `home.nix` NixBox may create for you keep their own formatting, and so does the generated flake inputs module, `nixbox/inputs.nix`.
+
 ## Generated package modules
 
 In configuration mode, the default, Home Manager packages are written to `<configuration-root>/nixbox-home-packages.nix`:

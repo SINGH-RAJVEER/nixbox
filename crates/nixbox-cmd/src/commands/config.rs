@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
-use nixbox_config::{Config, InputMode, THEMES, TabLabels, Target, settings_path};
+use nixbox_config::{
+	Config, IndentStyle, InputMode, NixFormat, THEMES, TabLabels, Target, settings_path,
+};
 use serde_json::json;
 
 use crate::cli::GlobalArgs;
@@ -16,7 +18,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 18] = [
 	"channel",
 	"target",
 	"theme",
@@ -25,6 +27,9 @@ const KEYS: [&str; 15] = [
 	"close-button",
 	"dendritic-detection",
 	"quick-install",
+	"nix-indent",
+	"nix-indent-width",
+	"nix-blank-lines",
 	"telemetry-enabled",
 	"config-dir",
 	"home-manager-main-file",
@@ -147,6 +152,9 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"close-button": config.close_button,
 				"dendritic-detection": config.dendritic_detection,
 				"quick-install": config.quick_install,
+				"nix-indent": config.nix_format.indent.name(),
+				"nix-indent-width": config.nix_format.indent_width,
+				"nix-blank-lines": config.nix_format.max_blank_lines,
 				"telemetry-enabled": config.telemetry.enabled,
 				"config-dir": config.config_dir,
 				"home-manager-main-file": config.home_manager_main_file,
@@ -226,6 +234,17 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 				_ => bail!("quick-install must be true or false"),
 			};
 		}
+		"nix-indent" => {
+			config.nix_format.indent = IndentStyle::from_name(value).ok_or_else(|| {
+				anyhow::anyhow!("unknown indent `{value}`. Use `tabs` or `spaces`")
+			})?;
+		}
+		"nix-indent-width" => {
+			config.nix_format.indent_width = parse_in(key, value, NixFormat::INDENT_WIDTHS)?;
+		}
+		"nix-blank-lines" => {
+			config.nix_format.max_blank_lines = parse_in(key, value, NixFormat::MAX_BLANK_LINES)?;
+		}
 		"config-dir" => {
 			config.config_dir = parse_path(value);
 			config.nixos_host = None;
@@ -268,6 +287,9 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"close-button" => config.close_button.to_string(),
 		"dendritic-detection" => config.dendritic_detection.to_string(),
 		"quick-install" => config.quick_install.to_string(),
+		"nix-indent" => config.nix_format.indent.name().to_string(),
+		"nix-indent-width" => config.nix_format.indent_width.to_string(),
+		"nix-blank-lines" => config.nix_format.max_blank_lines.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
 		"config-dir" => path_value(config.config_dir.as_ref()),
 		"home-manager-main-file" => path_value(config.home_manager_main_file.as_ref()),
@@ -420,6 +442,17 @@ fn parse_close_button(value: &str) -> Result<bool> {
 	}
 }
 
+fn parse_in(key: &str, value: &str, range: std::ops::RangeInclusive<u8>) -> Result<u8> {
+	match value.parse::<u8>() {
+		Ok(number) if range.contains(&number) => Ok(number),
+		_ => bail!(
+			"{key} must be a whole number from {} to {}",
+			range.start(),
+			range.end()
+		),
+	}
+}
+
 fn input_mode_name(mode: InputMode) -> &'static str {
 	match mode {
 		InputMode::Vim => "vim",
@@ -465,6 +498,15 @@ mod tests {
 			InputMode::Normal
 		);
 		assert!(parse_input_mode("emacs").is_err());
+	}
+
+	#[test]
+	fn nix_format_numbers_stay_in_range() {
+		let widths = nixbox_config::NixFormat::INDENT_WIDTHS;
+		assert_eq!(super::parse_in("w", "2", widths.clone()).expect("2"), 2);
+		for value in ["0", "9", "-1", "two", ""] {
+			assert!(super::parse_in("w", value, widths.clone()).is_err());
+		}
 	}
 
 	#[test]
