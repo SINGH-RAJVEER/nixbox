@@ -53,22 +53,22 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			" Settings ",
 			vec![
 				format!(
-					"  {:<12} {}  ›",
+					"  {:<13} {}  ›",
 					"Input mode",
 					app.session.engine.config.input_mode.label()
 				),
-				format!("  {:<12} {}  ›", "Theme", theme::ALL[app.theme_index].name),
+				format!("  {:<13} {}  ›", "Theme", theme::ALL[app.theme_index].name),
 				format!(
-					"  {:<12} {}  ›",
+					"  {:<13} {}  ›",
 					"Target",
 					app.session.engine.config.target.label()
 				),
 				format!(
-					"  {:<12} {}  ›",
+					"  {:<13} {}  ›",
 					"Channel", app.session.engine.config.channel
 				),
 				format!(
-					"  {:<12} {}  >",
+					"  {:<13} {}  >",
 					"Usage data",
 					if app.session.engine.config.telemetry.enabled {
 						"On"
@@ -77,7 +77,7 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 					}
 				),
 				format!(
-					"  {:<12} {}  >",
+					"  {:<13} {}  >",
 					"Configuration",
 					app.session
 						.engine
@@ -86,6 +86,15 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 						.as_deref()
 						.or(app.session.engine.config.home_configuration.as_deref())
 						.unwrap_or("Select output")
+				),
+				format!(
+					"  {:<13} {}",
+					"Quick install",
+					if app.session.engine.config.quick_install {
+						"On"
+					} else {
+						"Off"
+					}
 				),
 			],
 			selected,

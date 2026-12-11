@@ -38,6 +38,13 @@ pub struct PersistedState {
 	pub in_progress: Option<InProgress>,
 	#[serde(default)]
 	pub last_error: Option<String>,
+	/// Targets whose configuration holds quick-installed changes that no
+	/// rebuild has activated yet.
+	#[serde(default)]
+	pub unsynced: Vec<Target>,
+	/// Entries nixbox added to the user's profile, removed again on sync.
+	#[serde(default)]
+	pub quick_installs: Vec<crate::quick::QuickInstall>,
 }
 
 impl PersistedState {
@@ -59,7 +66,11 @@ impl PersistedState {
 	}
 	#[must_use]
 	pub fn is_empty(&self) -> bool {
-		self.pending_queue.is_empty() && self.in_progress.is_none() && self.last_error.is_none()
+		self.pending_queue.is_empty()
+			&& self.in_progress.is_none()
+			&& self.last_error.is_none()
+			&& self.unsynced.is_empty()
+			&& self.quick_installs.is_empty()
 	}
 
 	/// Reads the saved state, or `None` when there is nothing to resume.

@@ -142,6 +142,10 @@ pub struct Config {
 	/// Discover native flake-parts modules instead of conventional entry files.
 	#[serde(default = "default_dendritic_detection")]
 	pub dendritic_detection: bool,
+	/// Add and remove packages with `nix profile` straight away, writing them
+	/// to the configuration but leaving the rebuild for an explicit sync.
+	#[serde(default)]
+	pub quick_install: bool,
 	/// Desktop keyboard overrides. Missing actions use their defaults; empty lists disable them.
 	#[serde(default)]
 	pub gui_shortcuts: BTreeMap<String, Vec<String>>,
@@ -214,6 +218,7 @@ impl Default for Config {
 			tab_labels: TabLabels::default(),
 			close_button: default_close_button(),
 			dendritic_detection: default_dendritic_detection(),
+			quick_install: false,
 			gui_shortcuts: BTreeMap::new(),
 			telemetry: TelemetrySettings::default(),
 			recent_searches: Vec::new(),
