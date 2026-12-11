@@ -4,6 +4,7 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 ## Unreleased
 
+- NixBox is now licensed under GPL-3.0-or-later instead of Apache-2.0. Versions up to and including 0.5.3 remain available under Apache-2.0.
 - [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) lists the current nightly build and its exact installation tag.
 
 ## 0.5.3 - 2026-12-10
