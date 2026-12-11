@@ -30,6 +30,8 @@ pub(crate) fn move_installed_selection(app: &mut App, delta: i32) {
 }
 
 pub(crate) fn cycle_tab(app: &mut App) {
+	// Quick installs from another front-end change which tabs show.
+	app.session.refresh_quick();
 	let tabs = app.visible_tabs();
 	let cur = tabs.iter().position(|t| *t == app.tab).unwrap_or(0);
 	let next = tabs[(cur + 1) % tabs.len()];
@@ -37,6 +39,7 @@ pub(crate) fn cycle_tab(app: &mut App) {
 }
 
 pub(crate) fn cycle_tab_back(app: &mut App) {
+	app.session.refresh_quick();
 	let tabs = app.visible_tabs();
 	let cur = tabs.iter().position(|t| *t == app.tab).unwrap_or(0);
 	let prev = tabs[(cur + tabs.len() - 1) % tabs.len()];

@@ -97,7 +97,7 @@ with subtest("settings round-trip through the config command"):
 	nixbox_fails("config set theme nosuchtheme")
 
 with subtest("completions are generated for a real shell"):
-	assert "_nixbox" in nixbox("completions bash")
+	assert "_nb()" in nixbox("completions bash")
 
 with subtest("search resolves against the nixpkgs pinned into the registry"):
 	nixbox("config set channel flake:nixpkgs")
@@ -176,6 +176,30 @@ with subtest("resume --discard throws the queue away instead"):
 	nixbox("resume --discard")
 	machine.fail("test -f /home/tester/.config/nixbox/state.json")
 	assert "hello" not in nixbox("list")
+
+with subtest("quick install adds to the profile and defers the rebuild"):
+	nixbox("config set quick-install true")
+	assert nixbox("config get quick-install").strip() == "true"
+	nixbox("install hello --yes")
+	assert declares("hello"), main_config()
+	assert "hello" in machine.succeed("su -l tester -c 'nix profile list'")
+	machine.succeed("su -l tester -c 'command -v hello'")
+	status = json.loads(nixbox("status --json"))
+	system = next(t for t in status["targets"] if t["active"])
+	assert system["needs_sync"], status
+	assert system["quick_installs"], status
+	assert "rebuild nixos" in nixbox("sync --dry-run 2>&1")
+	# Removing deletes the profile entry it added; the rebuild still waits.
+	nixbox("remove hello --yes")
+	assert not declares("hello"), main_config()
+	assert "hello" not in machine.succeed("su -l tester -c 'nix profile list'")
+	status = json.loads(nixbox("status --json"))
+	system = next(t for t in status["targets"] if t["active"])
+	assert system["needs_sync"], status
+	assert not system["quick_installs"], status
+	# Leave no unsynced state for the checks that follow.
+	nixbox("config set quick-install false")
+	machine.succeed("rm -f /home/tester/.config/nixbox/state.json")
 
 
 # ── Flakes ─────────────────────────────────────────────────────────────────

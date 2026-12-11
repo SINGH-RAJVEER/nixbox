@@ -33,6 +33,8 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 
 `nb config set dendritic-detection false` disables native discovery and uses conventional file placement. Set it to `true` to restore automatic dendritic handling. Saved work must be completed or discarded before changing modes. Disabled detection refuses writes or rebuilds in a dendritic tree; it does not convert the tree to a conventional layout.
 
+`nb config set quick-install true` turns on [quick install](QUICK_INSTALL.md), the same setting the GUI and TUI use. `nb install` and `nb remove` then add the change to your profile with `nix profile` and leave the rebuild for `nb sync`; `--rebuild` rebuilds straight away for one command.
+
 | Command | Purpose |
 | --- | --- |
 | `nb search <query>` | Search the active channel. `-n` limits the result count. Uses the local package catalog when one is available and falls back to live search otherwise; `--channel` always searches live. |
@@ -52,6 +54,7 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 | `nb profile <setup\|teardown\|generations\|rollback>` | Move the target's packages into an independent profile and back, list its generations, or roll it back. See [Package profiles](#package-profiles). |
 | `nb resume` | Finish work a previous run left behind: an interrupted rebuild, or a queue the TUI saved. `--discard` throws it away instead. |
 | `nb update` | Update every flake input with `nix flake update`, rebuild NixOS, then switch a standalone Home Manager configuration if the flake has one. Rewrites nothing nixbox manages. Accepts `--dry-run` and `--yes`. See [Updating the system](#updating-the-system). |
+| `nb sync` | Rebuild every target whose [quick-installed](QUICK_INSTALL.md) changes are not active yet, one at a time, and remove the temporary profile entries. Accepts `--dry-run` and `--yes`. |
 
 Each of these except `nb update`, which takes only `--dry-run` and `--yes`, accepts:
 
