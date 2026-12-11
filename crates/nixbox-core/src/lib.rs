@@ -10,6 +10,7 @@
 pub mod configurations;
 mod dendritic_ops;
 pub mod engine;
+pub mod failure;
 pub mod flakes;
 pub mod hardware;
 pub mod op;

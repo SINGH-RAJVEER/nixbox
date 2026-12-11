@@ -45,6 +45,12 @@ pub struct PersistedState {
 	/// Entries nixbox added to the user's profile, removed again on sync.
 	#[serde(default)]
 	pub quick_installs: Vec<crate::quick::QuickInstall>,
+	/// Why the last rebuild failed, when nixbox recognised it.
+	#[serde(default)]
+	pub last_failure: Option<crate::failure::FailedRebuild>,
+	/// Packages left out of their manifest until a rebuild succeeds.
+	#[serde(default)]
+	pub held_back: Vec<crate::failure::HeldBack>,
 }
 
 impl PersistedState {
@@ -71,6 +77,8 @@ impl PersistedState {
 			&& self.last_error.is_none()
 			&& self.unsynced.is_empty()
 			&& self.quick_installs.is_empty()
+			&& self.last_failure.is_none()
+			&& self.held_back.is_empty()
 	}
 
 	/// Reads the saved state, or `None` when there is nothing to resume.
