@@ -301,7 +301,8 @@ impl Engine {
 			self.config.home_configuration.is_none() || scope == Target::HomeManager,
 			"standalone Home Manager has no NixOS scope"
 		);
-		let managed = ManagedFile::new(self.config.managed_file_for(scope));
+		let managed = ManagedFile::new(self.config.managed_file_for(scope))
+			.with_format(self.config.nix_format);
 		match scope {
 			Target::HomeManager => managed.write_home_manager(self.manifest_for(scope))?,
 			Target::NixosSystem => managed.write_nixos(self.manifest_for(scope))?,
@@ -349,13 +350,13 @@ impl Engine {
 
 		let integration = self.config.home_integration_file();
 		if integrate {
-			write_home_integration(&integration, true)?;
+			write_home_integration(&integration, true, &self.config.nix_format)?;
 			note_import(&nixos_main, &integration, reporter);
 			git_track(&integration, reporter);
 			git_track(&nixos_main, reporter);
 		} else if scope == Target::HomeManager && integration.exists() {
 			// Keep the import valid, but take the profile off PATH.
-			write_home_integration(&integration, false)?;
+			write_home_integration(&integration, false, &self.config.nix_format)?;
 			git_track(&integration, reporter);
 		}
 

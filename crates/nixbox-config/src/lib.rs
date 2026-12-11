@@ -111,6 +111,77 @@ impl Target {
 	}
 }
 
+/// How managed Nix files indent nested code.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndentStyle {
+	#[default]
+	Tabs,
+	Spaces,
+}
+
+impl IndentStyle {
+	pub const ALL: [IndentStyle; 2] = [IndentStyle::Tabs, IndentStyle::Spaces];
+
+	pub fn label(self) -> &'static str {
+		match self {
+			IndentStyle::Tabs => "Tabs",
+			IndentStyle::Spaces => "Spaces",
+		}
+	}
+
+	/// The stored, kebab-case spelling.
+	pub fn name(self) -> &'static str {
+		match self {
+			IndentStyle::Tabs => "tabs",
+			IndentStyle::Spaces => "spaces",
+		}
+	}
+
+	pub fn from_name(name: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|style| style.name() == name)
+	}
+}
+
+/// Formatting applied to every Nix file nixbox writes and owns. Files the
+/// user owns, such as `flake.nix` or `configuration.nix`, are never
+/// reformatted.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct NixFormat {
+	pub indent: IndentStyle,
+	/// Spaces per level when `indent` is `spaces`. Tabs ignore it.
+	pub indent_width: u8,
+	/// The most consecutive blank lines kept.
+	pub max_blank_lines: u8,
+}
+
+impl NixFormat {
+	pub const INDENT_WIDTHS: std::ops::RangeInclusive<u8> = 1..=8;
+	pub const MAX_BLANK_LINES: std::ops::RangeInclusive<u8> = 0..=3;
+
+	/// The text of one indentation level.
+	pub fn unit(&self) -> String {
+		match self.indent {
+			IndentStyle::Tabs => "\t".to_string(),
+			IndentStyle::Spaces => " ".repeat(usize::from(
+				self.indent_width
+					.clamp(*Self::INDENT_WIDTHS.start(), *Self::INDENT_WIDTHS.end()),
+			)),
+		}
+	}
+}
+
+impl Default for NixFormat {
+	fn default() -> Self {
+		Self {
+			indent: IndentStyle::Tabs,
+			indent_width: 4,
+			max_blank_lines: 1,
+		}
+	}
+}
+
 const MAX_RECENT_SEARCHES: usize = 20;
 pub const DEFAULT_CHANNEL: &str = "nixpkgs-26.05";
 
@@ -148,6 +219,9 @@ pub struct Config {
 	/// Optional usage collection. Only explicit consent changes may persist this field.
 	#[serde(default)]
 	pub telemetry: TelemetrySettings,
+	/// Formatting for the Nix files nixbox manages.
+	#[serde(default)]
+	pub nix_format: NixFormat,
 	#[serde(default)]
 	pub recent_searches: Vec<String>,
 	/// The configuration directory nixbox edits and rebuilds. `None` uses
@@ -216,6 +290,7 @@ impl Default for Config {
 			dendritic_detection: default_dendritic_detection(),
 			gui_shortcuts: BTreeMap::new(),
 			telemetry: TelemetrySettings::default(),
+			nix_format: NixFormat::default(),
 			recent_searches: Vec::new(),
 			config_dir: None,
 			home_manager_main_file: None,
@@ -435,6 +510,21 @@ pub fn default_config_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn nix_format_reads_snake_case_keys_and_fills_missing_ones() {
+		let config: Config = serde_json::from_str(
+			r#"{"channel":"x","target":"nixos-system","nix_format":{"indent":"spaces","indent_width":2}}"#,
+		)
+		.expect("settings with a partial nix_format");
+		assert_eq!(config.nix_format.indent, IndentStyle::Spaces);
+		assert_eq!(config.nix_format.indent_width, 2);
+		assert_eq!(config.nix_format.max_blank_lines, 1);
+		assert_eq!(config.nix_format.unit(), "  ");
+		let legacy: Config = serde_json::from_str(r#"{"channel":"x","target":"nixos-system"}"#)
+			.expect("settings without nix_format");
+		assert_eq!(legacy.nix_format, NixFormat::default());
+	}
 
 	#[test]
 	fn default_config_is_nixos_on_nixpkgs_with_default_theme() {

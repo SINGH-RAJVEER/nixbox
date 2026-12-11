@@ -4,6 +4,7 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 ## Unreleased
 
+- NixBox formats the Nix files it generates. The new `nix_format` setting picks tabs or spaces, the indent width, and how many blank lines are kept in a row. Set it in GUI Settings, TUI Settings > Nix indent, or with `nb config set nix-indent`, `nix-indent-width`, and `nix-blank-lines`. The default matches earlier output, so existing files do not change. Your own files are never reformatted.
 - [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) lists the current nightly build and its exact installation tag.
 
 ## 0.5.1 - 2026-12-02

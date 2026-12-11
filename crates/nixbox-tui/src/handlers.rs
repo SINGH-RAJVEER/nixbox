@@ -1,11 +1,14 @@
 use anyhow::Result;
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEventKind, KeyModifiers};
-use nixbox_config::InputMode;
+use nixbox_config::{IndentStyle, InputMode};
 use nixbox_core::{BuildEnded, flake_choices};
 use nixbox_nix::search::MAX_SEARCH_RESULTS;
 use tokio::sync::mpsc;
 
-use crate::app::{App, AppEvent, CHANNELS, INPUT_MODES, Mode, SettingsPage, TARGETS, Tab};
+use crate::app::{
+	App, AppEvent, CHANNELS, INPUT_MODES, Mode, NIX_INDENTS, SettingsPage, TARGETS, Tab,
+	nix_indent_label,
+};
 use crate::nav::{
 	cycle_tab, cycle_tab_back, move_flake_selection, move_installed_selection, move_selection,
 	open_settings,
@@ -278,12 +281,13 @@ fn handle_settings_select(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
 
 fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 	match page {
-		SettingsPage::Main => 6,
+		SettingsPage::Main => 7,
 		SettingsPage::Configurations => app.configuration_choices.len().max(1),
 		SettingsPage::InputMode => INPUT_MODES.len(),
 		SettingsPage::Theme => theme::ALL.len(),
 		SettingsPage::Target => TARGETS.len(),
 		SettingsPage::Channel => CHANNELS.len(),
+		SettingsPage::NixIndent => NIX_INDENTS.len(),
 		SettingsPage::Telemetry => 3,
 		SettingsPage::TelemetryPreview => nixbox_core::telemetry::preview()
 			.unwrap_or_default()
@@ -301,7 +305,8 @@ fn select_setting(app: &mut App) {
 			2 => SettingsPage::Target,
 			3 => SettingsPage::Channel,
 			4 => SettingsPage::Telemetry,
-			_ => SettingsPage::Configurations,
+			5 => SettingsPage::Configurations,
+			_ => SettingsPage::NixIndent,
 		};
 		app.settings_cursor = match app.settings_page {
 			SettingsPage::InputMode => INPUT_MODES
@@ -324,6 +329,16 @@ fn select_setting(app: &mut App) {
 				.position(|choice| choice.selected(&app.session.engine.config))
 				.unwrap_or(0),
 			SettingsPage::Telemetry => usize::from(app.session.engine.config.telemetry.enabled),
+			SettingsPage::NixIndent => {
+				let format = app.session.engine.config.nix_format;
+				NIX_INDENTS
+					.iter()
+					.position(|&(indent, width)| {
+						indent == format.indent
+							&& (indent == IndentStyle::Tabs || width == format.indent_width)
+					})
+					.unwrap_or(0)
+			}
 			SettingsPage::TelemetryPreview => 0,
 		};
 		app.status = "↑/↓ select  ·  Enter confirm  ·  Esc back".into();
@@ -410,6 +425,18 @@ fn select_setting(app: &mut App) {
 			app.session.engine.config.channel = CHANNELS[app.settings_cursor].to_string();
 			format!("Channel set to {}.", app.session.engine.config.channel)
 		}
+		SettingsPage::NixIndent => {
+			let (indent, width) = NIX_INDENTS[app.settings_cursor];
+			let format = &mut app.session.engine.config.nix_format;
+			format.indent = indent;
+			if indent == IndentStyle::Spaces {
+				format.indent_width = width;
+			}
+			format!(
+				"Managed Nix files indent with {}, from their next change.",
+				nix_indent_label(indent, width).to_lowercase()
+			)
+		}
 		SettingsPage::Main | SettingsPage::Telemetry | SettingsPage::TelemetryPreview => {
 			unreachable!()
 		}
@@ -448,6 +475,7 @@ fn settings_main_index(page: SettingsPage) -> usize {
 		SettingsPage::Channel => 3,
 		SettingsPage::Telemetry | SettingsPage::TelemetryPreview => 4,
 		SettingsPage::Configurations => 5,
+		SettingsPage::NixIndent => 6,
 	}
 }
 
@@ -970,7 +998,11 @@ mod tests {
 			SettingsPage::Channel,
 		];
 
-		for (index, page) in pages.into_iter().enumerate() {
+		for (index, page) in pages
+			.into_iter()
+			.enumerate()
+			.chain([(6, SettingsPage::NixIndent)])
+		{
 			app.settings_page = SettingsPage::Main;
 			app.settings_cursor = index;
 			select_setting(&mut app);
@@ -980,6 +1012,62 @@ mod tests {
 			assert_eq!(app.settings_page, SettingsPage::Main);
 			assert_eq!(app.settings_cursor, index);
 		}
+	}
+
+	#[tokio::test]
+	async fn nix_indent_settings_render_and_save_the_selected_preset() {
+		use nixbox_config::NixFormat;
+
+		if !nixbox_core::test_support::in_isolated_settings(
+			"handlers::tests::nix_indent_settings_render_and_save_the_selected_preset",
+		) {
+			return;
+		}
+
+		let mut app = test_app();
+		app.session.engine.config.nix_format.max_blank_lines = 0;
+		press_with_modifiers(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL).await;
+		for _ in 0..6 {
+			press(&mut app, KeyCode::Down).await;
+		}
+		press(&mut app, KeyCode::Enter).await;
+		assert_eq!(app.settings_page, SettingsPage::NixIndent);
+
+		let mut terminal =
+			ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+		terminal.draw(|frame| crate::ui::draw(frame, &app)).unwrap();
+		let screen = terminal.backend().buffer();
+		let rows: Vec<String> = (0..40)
+			.map(|y| (0..120).map(|x| screen[(x, y)].symbol()).collect())
+			.collect();
+		for label in ["Nix indent", "Tabs", "2 spaces", "4 spaces", "8 spaces"] {
+			assert!(
+				rows.iter().any(|row| row.contains(label)),
+				"missing {label} in the settings popup"
+			);
+		}
+
+		press(&mut app, KeyCode::Down).await;
+		press(&mut app, KeyCode::Enter).await;
+		let spaces = NixFormat {
+			indent: IndentStyle::Spaces,
+			indent_width: 2,
+			max_blank_lines: 0,
+		};
+		assert_eq!(Config::load_or_default().unwrap().nix_format, spaces);
+		assert_eq!(app.settings_page, SettingsPage::Main);
+
+		press(&mut app, KeyCode::Enter).await;
+		assert_eq!(app.settings_cursor, 1);
+		press(&mut app, KeyCode::Up).await;
+		press(&mut app, KeyCode::Enter).await;
+		assert_eq!(
+			Config::load_or_default().unwrap().nix_format,
+			NixFormat {
+				indent: IndentStyle::Tabs,
+				..spaces
+			}
+		);
 	}
 
 	#[tokio::test]

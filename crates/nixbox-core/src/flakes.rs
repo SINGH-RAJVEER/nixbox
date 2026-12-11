@@ -144,7 +144,8 @@ impl Engine {
 		let repo = input_repos(&flake_file).remove(input).ok_or_else(|| {
 			anyhow::anyhow!("input `{input}` does not point to a supported GitHub repository")
 		})?;
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.with_format(self.config.nix_format);
 		let mut manifest = managed.load()?;
 		if manifest.contains(&repo) && manifest.input_for(&repo) != input {
 			bail!("{repo} is already managed through a different input");
@@ -232,7 +233,8 @@ impl Engine {
 		}
 
 		let wired = self.pass_inputs(scope)?;
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.with_format(self.config.nix_format);
 		let mut manifest = managed.load()?;
 		manifest.inputs.insert(repo.to_string(), input.clone());
 		match output {
@@ -315,7 +317,8 @@ impl Engine {
 		scope: Target,
 		reporter: &mut dyn Reporter,
 	) -> Result<()> {
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.with_format(self.config.nix_format);
 		let mut manifest = managed.load()?;
 		let input = manifest.input_for(repo);
 		if !manifest.remove(repo) {
@@ -349,7 +352,8 @@ impl Engine {
 		reporter: &mut dyn Reporter,
 	) -> Result<()> {
 		let name = output.display(input);
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.with_format(self.config.nix_format);
 		let mut manifest = managed.load()?;
 		let repos: Vec<String> = manifest
 			.outputs()
@@ -433,7 +437,8 @@ impl Engine {
 
 	/// The flake outputs nixbox manages for `scope`, as `(repo, output)`.
 	pub fn managed_flakes(&self, scope: Target) -> Result<Vec<(String, FlakeOutput)>> {
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.with_format(self.config.nix_format);
 		Ok(managed.load()?.outputs())
 	}
 }

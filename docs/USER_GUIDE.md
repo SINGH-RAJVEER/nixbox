@@ -163,6 +163,7 @@ The settings UI changes these values:
 - `Target` selects Home Manager or NixOS for new installs.
 - `Channel` selects `nixpkgs-26.05` or `nixpkgs-unstable` for live-search fallback.
 - `Usage data` shows the optional collection disclosure, saved choice, effective status, recipient, and an offline example. It defaults to Off. On explicitly consents to sending the disclosed counts to `https://telemetry.rajveer.tech/v1/telemetry`; development builds continue to suppress delivery. During a repository operation, Ctrl-S opens this privacy page directly so collection can still be disabled.
+- `Nix indent` selects tabs or 2, 4, or 8 spaces for the Nix files NixBox generates. It applies the next time each file is written. Other widths and the blank-line limit are set with `nb config`.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.
 

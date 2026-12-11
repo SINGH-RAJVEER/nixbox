@@ -19,6 +19,7 @@ flowchart LR
 		Core --> Nix[nixbox-nix]
 		TUI --> Config
 		TUI --> Nix
+		Nix --> Config
 		Config --> Settings[settings.json]
 		Nix --> Target[flake.nix and Nix modules]
 		Nix --> Commands[nix, home-manager, nixos-rebuild, git, gh]
@@ -35,14 +36,14 @@ The workspace uses Rust edition 2024 and contains seven crates. The dependency d
 | Crate | Responsibility | Local dependencies |
 | --- | --- | --- |
 | `nixbox-config` | Settings types, defaults, path resolution, JSON loading, JSON saving, and the list of theme names. | None. |
-| `nixbox-nix` | Package search, package catalog, generated manifests, source scanning and migration, flake discovery and installation, NixOS option schema discovery and batched group inspection (`system_options.rs`), rebuild command selection, output streaming with Nix's structured log parsed by `nix_log.rs`, and cancellation. | None. |
+| `nixbox-nix` | Package search, package catalog, generated manifests, source scanning and migration, flake discovery and installation, NixOS option schema discovery and batched group inspection (`system_options.rs`), rebuild command selection, output streaming with Nix's structured log parsed by `nix_log.rs`, and cancellation. | `nixbox-config`, for the formatting style. |
 | `nixbox-core` | The headless engine: the `Op` every front-end queues, the persisted `state.json` format, manifest mutation, import wiring, external-package scanning, flake input and output installation, rebuild command selection and privilege escalation, the NixOS settings browser's curated pages, namespace tree, search, editor groups, and edit locks, structured rebuild progress (`progress.rs`), and the `Session` that drives queued ops through rebuilds for the interactive front-ends. Reports progress through a `Reporter` rather than writing to a terminal. | `nixbox-config`, `nixbox-nix`. |
 | `nixbox-cmd` | CLI command parsing, non-interactive commands, rendering, and tracing. Used only by the CLI package. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
 | `nixbox-tui` | Independently installed terminal UI, installing the `nixbox` command, with its own interface argument parser, event loop, and session. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
 | `nixbox-cli` | Independently installed CLI, installing only `nb`. | `nixbox-cmd`. |
 | `nixbox` | Desktop package installing `nixbox-gui`. The default Cargo build is a Nix launcher; `native` builds the GUI and askpass helper. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix` with `native`. |
 
-The crates.io publish order is `nixbox-config`, `nixbox-nix`, `nixbox-core`, `nixbox-cmd`, `nixbox-tui`, `nixbox-cli`, then `nixbox`. The engine sits on the two leaf libraries, the command tree sits on the engine, and only the CLI sits on the command tree. GUI and TUI use the engine directly.
+The crates.io publish order is `nixbox-config`, `nixbox-nix`, `nixbox-core`, `nixbox-cmd`, `nixbox-tui`, `nixbox-cli`, then `nixbox`. `nixbox-nix` reads its formatting style from `nixbox-config`, the only leaf. The engine sits on both libraries, the command tree sits on the engine, and only the CLI sits on the command tree. GUI and TUI use the engine directly.
 
 `nixbox` is left out of `default-members`, `just ci`, and the workspace-wide checks because its native build needs the graphics stack (Wayland, xkbcommon, X11, Vulkan, fontconfig); `just gui-ci` and a separate CI job enable `native` and cover it. Publishing waits for both the workspace and GUI checks. The flake package also enables `native`, while the default Cargo build needs only the Rust toolchain and runs that flake package through Nix. The GUI launcher does not fall back to the separately installed TUI.
 
@@ -122,7 +123,7 @@ File mutation happens before the rebuild. A failed rebuild does not restore prev
 
 ### `nixbox-config`
 
-- `lib.rs` defines `Config`, `Target`, `InputMode`, default values, recent-search maintenance, settings persistence, and all target path calculations.
+- `lib.rs` defines `Config`, `Target`, `InputMode`, `NixFormat`, default values, recent-search maintenance, settings persistence, and all target path calculations.
 
 ### `nixbox-nix`
 
@@ -131,6 +132,7 @@ File mutation happens before the rebuild. A failed rebuild does not restore prev
 - `search.rs` owns live search, the locked-revision catalog, cache serialization, bounded subprocess output, package-attribute normalization, and relevance ranking.
 - `manifest.rs` owns the combined package modules, nixpkgs and flake marker parsing, rendering, relative import paths, and insertion into a main module's `imports` list. Its `manifest/migration.rs` submodule upgrades separate flake-output files on engine startup, validates generated code with rnix, updates literal imports, and deletes obsolete files after successful writes.
 - `settings.rs` owns the generated settings modules: `SettingValue`, the `SettingsManifest` map from option path to value, rendering, and the strict line parser.
+- `format.rs` is the built-in formatter for generated files. It re-indents lines from the rnix syntax tree in the `NixFormat` style, keeps multi-line string and block-comment interiors verbatim, and falls back to the unformatted text unless the result carries the same tokens. `dendritic.rs`'s shared write path applies it, so package, settings, and integration modules all follow the saved style.
 - `options.rs` and `options.nix` evaluate a package's module options from the user's flake. The query goes to Nix as JSON in an environment variable, and the result is decoded into an `OptionSet` of `OptionEntry` values with an `OptionKind`, the evaluated value, and the files that define each option.
 - `system_options.rs` and `system_options.nix` discover NixOS output names, index host-wide schema metadata, and inspect one option on demand. `NixosConfiguration` binds each inspection to its root and output key, independently of the package-operation target. Schema traversal does not read option values or defaults; it includes nested templates and flags bounded or failed submodule expansion. Selected-value previews have bounded depth and size and withhold credential fields.
 - `SystemOption::is_configured` selects concrete options with surviving non-default definitions outside nixpkgs. Nested templates inherit metadata for hardware filtering but do not count as configured instances. The shared `filter_options` policy exposes this subset through the Configured options only filter of the namespace tree, including configured diagnostic settings.
