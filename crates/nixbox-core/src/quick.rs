@@ -2,6 +2,11 @@
 //! straight away while the configuration, already written, waits for an
 //! explicit sync.
 //!
+//! Every front-end goes through this module, so the GUI, the TUI, and `nb`
+//! decide, run, record, and sync quick installs the same way. What they
+//! record lives in `state.json` ([`QuickState`]), so a quick install made in
+//! one front-end is synced, and its profile entries cleaned up, by any other.
+//!
 //! Installables resolve through the configuration's `flake.lock`
 //! (`--inputs-from`), so the profile carries the same nixpkgs revision and
 //! flake inputs the next rebuild will build. Profile entries go in at a low
@@ -12,21 +17,29 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use nixbox_config::Target;
-use nixbox_nix::build::BuildEvent;
+use nixbox_config::{ConfigurationIdentity, Target};
+use nixbox_nix::PackageMode;
 use nixbox_nix::manifest::FlakeOutput;
 use nixbox_nix::wiring::input_name_for;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 
 use crate::engine::Engine;
 use crate::op::Op;
+use crate::profile::Activation;
+use crate::state::PersistedState;
 
 /// Priority of quick entries: lower precedence than nix's default of 5.
 const PRIORITY: &str = "10";
+
+/// The label of a sync rebuild of `scope`.
+#[must_use]
+pub fn sync_label(scope: Target) -> String {
+	format!("sync {}", scope.label())
+}
 
 /// A package nixbox added to the user's profile ahead of a sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +51,146 @@ pub struct QuickInstall {
 	pub element: String,
 }
 
+/// The quick-install part of `state.json`, shared by every front-end.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuickState {
+	/// The configuration `unsynced` belongs to.
+	pub context: Option<ConfigurationIdentity>,
+	/// Targets whose configuration holds quick-installed changes that no
+	/// rebuild has activated yet, oldest first.
+	pub unsynced: Vec<Target>,
+	/// Entries quick installs added to the user's profile. They belong to
+	/// the profile, so they are kept whatever configuration is selected.
+	pub installs: Vec<QuickInstall>,
+}
+
+impl QuickState {
+	/// Reads the saved state; nothing saved reads as empty.
+	#[must_use]
+	pub fn load() -> Self {
+		PersistedState::load().map_or_else(Self::default, |saved| Self {
+			context: saved.unsynced_context.or(saved.context),
+			unsynced: saved.unsynced,
+			installs: saved.quick_installs,
+		})
+	}
+
+	/// Writes this state, leaving queued work and recovery untouched.
+	pub fn save(&self) -> anyhow::Result<()> {
+		let saved = PersistedState::load().unwrap_or_default();
+		PersistedState {
+			context: saved.context,
+			pending_queue: saved.pending_queue,
+			in_progress: saved.in_progress,
+			last_error: saved.last_error,
+			last_failure: saved.last_failure,
+			held_back: saved.held_back,
+			..self.clone().into_persisted()
+		}
+		.save()
+	}
+
+	/// A saved state holding only this quick-install state.
+	#[must_use]
+	pub fn into_persisted(self) -> PersistedState {
+		PersistedState {
+			unsynced_context: (!self.unsynced.is_empty())
+				.then_some(self.context)
+				.flatten(),
+			unsynced: self.unsynced,
+			quick_installs: self.installs,
+			..PersistedState::default()
+		}
+	}
+
+	/// The unsynced targets of `identity`'s configuration.
+	#[must_use]
+	pub fn unsynced_for(&self, identity: &ConfigurationIdentity) -> &[Target] {
+		if self.context.as_ref() == Some(identity) {
+			&self.unsynced
+		} else {
+			&[]
+		}
+	}
+
+	/// Records that `scope` of `identity` has changes waiting for a sync.
+	/// Unsynced targets of another configuration are forgotten.
+	pub fn mark_unsynced(&mut self, identity: &ConfigurationIdentity, scope: Target) {
+		if self.context.as_ref() != Some(identity) {
+			self.unsynced.clear();
+			self.context = Some(identity.clone());
+		}
+		if !self.unsynced.contains(&scope) {
+			self.unsynced.push(scope);
+		}
+	}
+
+	/// The recorded entries a successful activation of `scopes` replaces.
+	#[must_use]
+	pub fn cleanup_for(&self, scopes: &[Target]) -> Vec<String> {
+		self.installs
+			.iter()
+			.filter(|entry| scopes.contains(&entry.scope))
+			.map(|entry| entry.element.clone())
+			.collect()
+	}
+
+	/// Records a successful activation of `scopes` in `identity`'s
+	/// configuration, which removed the profile entries in `cleanup`.
+	pub fn mark_synced(
+		&mut self,
+		identity: &ConfigurationIdentity,
+		scopes: &[Target],
+		cleanup: &[String],
+	) {
+		if self.context.as_ref() == Some(identity) {
+			self.unsynced.retain(|scope| !scopes.contains(scope));
+		}
+		self.installs
+			.retain(|entry| !cleanup.contains(&entry.element));
+	}
+
+	/// Plans the profile change for `op`, already applied to the files.
+	/// A removal takes its entries out of the state here; the caller saves
+	/// it. Returns a note when the profile cannot follow straight away.
+	pub fn plan(
+		&mut self,
+		engine: &Engine,
+		scope: Target,
+		op: &Op,
+		steps: &mut Vec<QuickStep>,
+	) -> Option<String> {
+		let installable = installable(engine, op)?;
+		if matches!(op, Op::Uninstall { .. } | Op::UninstallFlakeOutput { .. }) {
+			// Only an entry a quick install added can leave the profile now;
+			// anything the configuration installed stays until sync.
+			let (removed, kept): (Vec<QuickInstall>, Vec<QuickInstall>) =
+				std::mem::take(&mut self.installs)
+					.into_iter()
+					.partition(|entry| entry.scope == scope && entry.installable == installable);
+			self.installs = kept;
+			if removed.is_empty() {
+				return Some(format!(
+					"{}: stays installed until a sync rebuilds the configuration.",
+					op.label()
+				));
+			}
+			steps.extend(removed.into_iter().map(|entry| QuickStep::Remove {
+				element: entry.element,
+			}));
+		} else if !self
+			.installs
+			.iter()
+			.any(|entry| entry.scope == scope && entry.installable == installable)
+			&& !steps.iter().any(|step| {
+				matches!(step, QuickStep::Add { scope: s, installable: i } if *s == scope && *i == installable)
+			}) {
+			steps.push(QuickStep::Add { scope, installable });
+		}
+		None
+	}
+}
+
 /// One change to the user's profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickStep {
@@ -45,10 +198,13 @@ pub enum QuickStep {
 	Remove { element: String },
 }
 
-/// What a quick run hands back to the session once it ends.
-#[derive(Debug, Default)]
-pub struct QuickResult {
-	pub added: Vec<QuickInstall>,
+/// How a quick run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickOutcome {
+	Succeeded,
+	/// Some profile changes failed; the configuration still has them.
+	Failed(String),
+	Cancelled,
 }
 
 /// True for an op that only adds or removes a package, which is all a quick
@@ -65,6 +221,30 @@ pub fn is_package_op(op: &Op) -> bool {
 				..
 			}
 	)
+}
+
+/// True when `ops` for `scope` can skip their rebuild: quick installs are
+/// on, the target installs packages through its configuration (a
+/// profile-mode target already skips the switch), and every op only adds or
+/// removes a package. Decide before applying, like the activation.
+#[must_use]
+pub fn applies(engine: &Engine, scope: Target, ops: &[Op]) -> bool {
+	engine.config.quick_install
+		&& !crate::rebuild::builds_vm()
+		&& engine.manifest_for(scope).mode == PackageMode::Configuration
+		&& !ops.is_empty()
+		&& ops.iter().all(is_package_op)
+}
+
+/// The targets a successful `activation` of `scope` brings in step with
+/// their configuration.
+#[must_use]
+pub fn syncs(scope: Target, activation: Activation) -> Vec<Target> {
+	match activation {
+		Activation::Packages => Vec::new(),
+		Activation::Configuration => vec![scope],
+		Activation::Update => vec![Target::HomeManager, Target::NixosSystem],
+	}
 }
 
 /// The installable `op` adds or removes, as recorded in [`QuickInstall`].
@@ -100,64 +280,55 @@ pub fn installable(engine: &Engine, op: &Op) -> Option<String> {
 	}
 }
 
-/// Runs `steps` against the user's profile, reporting to `tx` like a
-/// rebuild. Entries it adds are recorded in `result` before `Finished` is
-/// sent. A step that fails does not stop the rest: the configuration already
-/// holds every change, so a sync brings in whatever the profile missed.
+/// Runs `steps` against the user's profile, sending every line of output to
+/// `log`. Returns how it ended and the entries it added, including those
+/// added before a cancellation. A step that fails does not stop the rest:
+/// the configuration already holds every change, so a sync brings in
+/// whatever the profile missed.
 pub async fn run(
 	config_root: PathBuf,
 	steps: Vec<QuickStep>,
-	result: Arc<Mutex<QuickResult>>,
-	tx: mpsc::UnboundedSender<BuildEvent>,
+	log: impl Fn(String) + Send + Sync,
 	cancel: oneshot::Receiver<()>,
-) {
+) -> (QuickOutcome, Vec<QuickInstall>) {
+	let added = Mutex::new(Vec::new());
 	let work = async {
 		let mut failed = 0_usize;
+		let root = config_root.to_string_lossy().into_owned();
 		let locks_inputs = steps.iter().any(|step| {
 			matches!(step, QuickStep::Add { installable, .. } if !installable.starts_with("nixpkgs#"))
 		});
-		if locks_inputs {
-			let root = config_root.to_string_lossy().into_owned();
-			if !command(&tx, "nix", &["flake", "lock", &root]).await {
-				failed += 1;
-			}
+		if locks_inputs && !command(&log, "nix", &["flake", "lock", &root]).await {
+			failed += 1;
 		}
 		for step in &steps {
 			match step {
 				QuickStep::Add { scope, installable } => {
 					let before = elements().await;
-					let root = config_root.to_string_lossy();
-					let added = command(
-						&tx,
-						"nix",
-						&[
-							"profile",
-							"add",
-							"--priority",
-							PRIORITY,
-							"--inputs-from",
-							&root,
-							installable,
-						],
-					)
-					.await;
-					if !added {
+					let args = [
+						"profile",
+						"add",
+						"--priority",
+						PRIORITY,
+						"--inputs-from",
+						&root,
+						installable,
+					];
+					if !command(&log, "nix", &args).await {
 						failed += 1;
 						continue;
 					}
 					let after = elements().await;
-					if let Ok(mut result) = result.lock() {
-						result
-							.added
-							.extend(after.difference(&before).map(|element| QuickInstall {
-								scope: *scope,
-								installable: installable.clone(),
-								element: element.clone(),
-							}));
+					if let Ok(mut added) = added.lock() {
+						added.extend(after.difference(&before).map(|element| QuickInstall {
+							scope: *scope,
+							installable: installable.clone(),
+							element: element.clone(),
+						}));
 					}
 				}
 				QuickStep::Remove { element } => {
-					if !command(&tx, "nix", &["profile", "remove", element]).await {
+					if !command(&log, "nix", &["profile", "remove", element]).await {
 						failed += 1;
 					}
 				}
@@ -165,25 +336,23 @@ pub async fn run(
 		}
 		failed
 	};
-	let failed = tokio::select! {
-		failed = work => failed,
-		_ = cancel => {
-			let _ = tx.send(BuildEvent::Cancelled);
-			return;
-		}
+	let outcome = tokio::select! {
+		failed = work => if failed == 0 {
+			QuickOutcome::Succeeded
+		} else {
+			QuickOutcome::Failed(format!(
+				"{failed} profile change(s) failed; the configuration has them, so a sync applies them"
+			))
+		},
+		_ = cancel => QuickOutcome::Cancelled,
 	};
-	let _ = tx.send(BuildEvent::Finished(if failed == 0 {
-		Ok(())
-	} else {
-		Err(format!(
-			"{failed} profile change(s) failed; the configuration has them, so Sync system applies them"
-		))
-	}));
+	(outcome, added.into_inner().unwrap_or_default())
 }
 
-/// Removes every recorded entry in `elements` from the user's profile,
-/// logging rather than failing: the switch they were waiting for succeeded.
-pub async fn remove(elements: &[String], tx: &mpsc::UnboundedSender<BuildEvent>) {
+/// Removes every recorded entry in `elements` that is still in the user's
+/// profile, logging rather than failing: the switch they were waiting for
+/// succeeded.
+pub async fn remove(elements: &[String], log: impl Fn(String) + Send + Sync) {
 	if elements.is_empty() {
 		return;
 	}
@@ -198,10 +367,10 @@ pub async fn remove(elements: &[String], tx: &mpsc::UnboundedSender<BuildEvent>)
 	}
 	let mut args = vec!["profile", "remove"];
 	args.extend(names);
-	if !command(tx, "nix", &args).await {
-		let _ = tx.send(BuildEvent::Line(
+	if !command(&log, "nix", &args).await {
+		log(
 			"Could not remove the quick profile entries; `nix profile remove` them by hand.".into(),
-		));
+		);
 	}
 }
 
@@ -232,8 +401,8 @@ fn parse_elements(raw: &[u8]) -> BTreeSet<String> {
 
 /// Runs one command to completion, logging it and its output. True on
 /// success.
-async fn command(tx: &mpsc::UnboundedSender<BuildEvent>, program: &str, args: &[&str]) -> bool {
-	let _ = tx.send(BuildEvent::Line(format!("$ {program} {}", args.join(" "))));
+async fn command(log: &(impl Fn(String) + Send + Sync), program: &str, args: &[&str]) -> bool {
+	log(format!("$ {program} {}", args.join(" ")));
 	let output = Command::new(program)
 		.args(args)
 		.kill_on_drop(true)
@@ -246,12 +415,12 @@ async fn command(tx: &mpsc::UnboundedSender<BuildEvent>, program: &str, args: &[
 				.chain(String::from_utf8_lossy(&output.stderr).lines())
 				.filter(|line| !line.trim().is_empty())
 			{
-				let _ = tx.send(BuildEvent::Line(line.to_string()));
+				log(line.to_string());
 			}
 			output.status.success()
 		}
 		Err(error) => {
-			let _ = tx.send(BuildEvent::Line(format!("{program}: {error}")));
+			log(format!("{program}: {error}"));
 			false
 		}
 	}
@@ -261,11 +430,44 @@ async fn command(tx: &mpsc::UnboundedSender<BuildEvent>, program: &str, args: &[
 mod tests {
 	use super::*;
 
+	fn identity(root: &str) -> ConfigurationIdentity {
+		ConfigurationIdentity {
+			root: root.into(),
+			dendritic_detection: true,
+			host: None,
+			user: None,
+			home_configuration: None,
+		}
+	}
+
 	#[test]
 	fn profile_elements_are_read_from_the_v3_listing() {
 		let raw = br#"{"elements":{"ripgrep":{"active":true},"fd-1":{"active":true}},"version":3}"#;
 		let names: Vec<String> = parse_elements(raw).into_iter().collect();
 		assert_eq!(names, ["fd-1", "ripgrep"]);
 		assert!(parse_elements(b"not json").is_empty());
+	}
+
+	#[test]
+	fn unsynced_targets_belong_to_the_configuration_that_wrote_them() {
+		let (here, there) = (identity("/here"), identity("/there"));
+		let mut state = QuickState::default();
+		state.mark_unsynced(&here, Target::NixosSystem);
+		state.installs.push(QuickInstall {
+			scope: Target::NixosSystem,
+			installable: "nixpkgs#fd".into(),
+			element: "fd".into(),
+		});
+		assert_eq!(state.unsynced_for(&here), [Target::NixosSystem]);
+		assert!(state.unsynced_for(&there).is_empty());
+
+		state.mark_unsynced(&there, Target::HomeManager);
+		assert!(state.unsynced_for(&here).is_empty());
+		assert_eq!(state.installs.len(), 1);
+
+		let cleanup = state.cleanup_for(&[Target::NixosSystem]);
+		state.mark_synced(&there, &[Target::HomeManager], &cleanup);
+		assert!(state.unsynced_for(&there).is_empty());
+		assert!(state.installs.is_empty());
 	}
 }
