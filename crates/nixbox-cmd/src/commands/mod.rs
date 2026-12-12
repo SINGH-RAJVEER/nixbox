@@ -16,6 +16,7 @@ pub mod resume;
 pub mod scan;
 pub mod search;
 pub mod status;
+pub mod sync;
 pub mod telemetry;
 pub mod update;
 

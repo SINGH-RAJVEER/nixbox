@@ -175,12 +175,6 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		"Discover flake-parts hosts and Home Manager outputs."
 	};
 
-	let quick_install = Switch::new("quick-install")
-		.checked(config.quick_install)
-		.on_click(cx.listener(|this, checked: &bool, _, cx| {
-			this.set_quick_install(*checked, cx);
-		}));
-
 	let directory = configuration_directory(app, cx);
 	section(
 		"Nix configuration",
@@ -211,12 +205,6 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		"Detect dendritic configurations",
 		dendritic_note,
 		dendritic,
-		cx,
-	))
-	.child(setting(
-		"Quick install",
-		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
-		quick_install,
 		cx,
 	))
 	.into_any_element()
@@ -363,9 +351,13 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		.into_any_element()
 }
 
-/// The entry point to the shortcut editor subpage.
 /// Features still settling in, shared with the terminal UI and `nb`.
 fn experimental_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
+	let quick_install = Switch::new("quick-install")
+		.checked(app.session.engine.config.quick_install)
+		.on_click(cx.listener(|this, checked: &bool, _, cx| {
+			this.set_quick_install(*checked, cx);
+		}));
 	let migration = Switch::new("config-migration")
 		.checked(app.session.engine.config.config_migration)
 		.on_click(cx.listener(|this, enabled: &bool, _, cx| {
@@ -377,6 +369,12 @@ fn experimental_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElem
 		false,
 		cx,
 	)
+	.child(setting(
+		"Quick install",
+		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
+		quick_install,
+		cx,
+	))
 	.child(setting(
 		"Configuration migration",
 		"Preview how NixBox would reorganize the selected configuration.",

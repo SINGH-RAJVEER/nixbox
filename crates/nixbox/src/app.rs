@@ -395,6 +395,8 @@ impl NixboxApp {
 	}
 
 	pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+		// Quick installs made in another front-end decide whether Sync shows.
+		self.session.refresh_quick();
 		if page == Page::Settings && self.page != Page::Settings {
 			self.keyboard_previous_page = self.page;
 		}

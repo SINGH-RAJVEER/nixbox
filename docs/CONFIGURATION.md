@@ -18,6 +18,7 @@ The complete shape is:
 	"close_button": true,
 	"dendritic_detection": true,
 	"config_migration": false,
+	"quick_install": false,
 	"telemetry": {
 		"enabled": false,
 		"consent_version": 0,
@@ -43,6 +44,7 @@ The complete shape is:
 | `close_button` | `true` | Whether the desktop GUI shows a GTK-style close button at the top right. `nb config set close-button` accepts `true` or `false`. |
 | `dendritic_detection` | `true` | Detect supported flake-parts/import-tree configurations and use their native modules and output pickers. The GUI's Detect dendritic configurations switch and `nb config set dendritic-detection true` or `false` control it. Off uses conventional file placement; dendritic writes and rebuilds require enabling detection again. |
 | `config_migration` | `false` | Enable configuration migration in Experimental settings and `nb config migrate`. |
+| `quick_install` | `false` | Add and remove packages with `nix profile` and write them to the configuration without rebuilding it. **Sync system** in the GUI and TUI, or `nb sync`, rebuilds it later. The GUI's Quick install switch under Experimental, the `Quick install` option on the TUI's `Experimental` settings page, and `nb config set quick-install true` or `false` control it. It applies to `nb install` and `nb remove` too; `--rebuild` overrides it for one command. See [Quick install](QUICK_INSTALL.md). |
 | `telemetry.enabled` | `false` | Saved telemetry consent. Missing fields on upgrades stay disabled. The shared recipient is `https://telemetry.rajveer.tech/v1/telemetry`. |
 | `telemetry.consent_version` | `0` | Version of the disclosed collection contract. A saved enablement is valid only for the current version, `3`, which discloses the selected recipient. |
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
@@ -98,7 +100,7 @@ NixBox writes a new catalog to `package-catalog.json.tmp` and renames it over th
 
 ## Recovery state
 
-NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, and the last rebuild error.
+NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, the last rebuild error, the targets with quick-installed changes awaiting a sync (`unsynced`), and the profile entries quick installs added (`quick_installs`).
 
 When state becomes empty, NixBox removes the file. Load and save failures are intentionally non-fatal. A malformed state file is ignored, so it may need manual inspection if expected recovery does not happen.
 
