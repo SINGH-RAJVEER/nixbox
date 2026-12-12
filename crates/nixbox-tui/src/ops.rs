@@ -30,6 +30,18 @@ pub(crate) fn update_system(app: &mut App) {
 	}
 }
 
+/// Rebuilds every target whose quick-installed changes are not active yet.
+pub(crate) fn sync_system(app: &mut App) {
+	if !app.session.needs_sync() {
+		app.status = "The system already matches the configuration.".into();
+		return;
+	}
+	match app.session.sync() {
+		Some(label) => app.status = format!("{label}..."),
+		None => app.status = "Wait for the running rebuild before syncing.".into(),
+	}
+}
+
 /// Hands `op` to the session and reports what became of it: started, queued
 /// behind the running rebuild, or already waiting.
 fn enqueue(app: &mut App, op: QueuedOp, queued: String, duplicate: String) {

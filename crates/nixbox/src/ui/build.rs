@@ -26,13 +26,22 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 			.outline()
 			.label("Cancel")
 			.on_click(cx.listener(|this, _, _, cx| this.cancel_build(cx)))
+			.into_any_element()
 	} else {
-		Button::new("update-system")
-			.primary()
+		let update = Button::new("update-system")
 			.icon(IconName::RotateCw)
 			.label("Update system")
 			.tooltip("Update every flake input, then rebuild NixOS and Home Manager")
-			.on_click(cx.listener(|this, _, window, cx| this.update_system(window, cx)))
+			.on_click(cx.listener(|this, _, window, cx| this.update_system(window, cx)));
+		if app.session.needs_sync() {
+			h_flex()
+				.gap_2()
+				.child(update.outline())
+				.child(sync_button(cx))
+				.into_any_element()
+		} else {
+			update.primary().into_any_element()
+		}
 	};
 	let progress = &app.session.progress;
 	let subtitle = if progress.is_empty() {
@@ -40,7 +49,7 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 	} else {
 		progress.label.clone()
 	};
-	let header = page_header("Build", subtitle, Some(action.into_any_element()), cx);
+	let header = page_header("Build", subtitle, Some(action), cx);
 
 	let body = if !progress.is_empty() {
 		steps(app, cx)
@@ -64,6 +73,16 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 				.child(body),
 		)
 		.into_any_element()
+}
+
+/// Rebuilds the targets whose quick-installed changes are not active yet.
+pub(super) fn sync_button(cx: &mut Context<NixboxApp>) -> Button {
+	Button::new("sync-system")
+		.primary()
+		.icon(IconName::CircleCheck)
+		.label("Sync system")
+		.tooltip("Rebuild the configuration so it includes every quick-installed change")
+		.on_click(cx.listener(|this, _, window, cx| this.sync_system(window, cx)))
 }
 
 /// Where the rebuild is, how long it has taken, and the bar. The bar only

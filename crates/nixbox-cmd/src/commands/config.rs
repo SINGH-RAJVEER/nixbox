@@ -16,7 +16,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 15] = [
 	"channel",
 	"target",
 	"theme",
@@ -24,6 +24,7 @@ const KEYS: [&str; 14] = [
 	"tab-labels",
 	"close-button",
 	"dendritic-detection",
+	"quick-install",
 	"telemetry-enabled",
 	"config-dir",
 	"home-manager-main-file",
@@ -145,6 +146,7 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"tab-labels": config.tab_labels.name(),
 				"close-button": config.close_button,
 				"dendritic-detection": config.dendritic_detection,
+				"quick-install": config.quick_install,
 				"telemetry-enabled": config.telemetry.enabled,
 				"config-dir": config.config_dir,
 				"home-manager-main-file": config.home_manager_main_file,
@@ -217,6 +219,13 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 				_ => bail!("dendritic-detection must be true or false"),
 			};
 		}
+		"quick-install" => {
+			config.quick_install = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("quick-install must be true or false"),
+			};
+		}
 		"config-dir" => {
 			config.config_dir = parse_path(value);
 			config.nixos_host = None;
@@ -258,6 +267,7 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"tab-labels" => config.tab_labels.name().to_string(),
 		"close-button" => config.close_button.to_string(),
 		"dendritic-detection" => config.dendritic_detection.to_string(),
+		"quick-install" => config.quick_install.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
 		"config-dir" => path_value(config.config_dir.as_ref()),
 		"home-manager-main-file" => path_value(config.home_manager_main_file.as_ref()),

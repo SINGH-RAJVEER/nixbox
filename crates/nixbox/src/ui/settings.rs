@@ -141,6 +141,12 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		"Discover flake-parts hosts and Home Manager outputs."
 	};
 
+	let quick_install = Switch::new("quick-install")
+		.checked(config.quick_install)
+		.on_click(cx.listener(|this, checked: &bool, _, cx| {
+			this.set_quick_install(*checked, cx);
+		}));
+
 	let directory = configuration_directory(app, cx);
 	section(
 		"Nix configuration",
@@ -171,6 +177,12 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		"Detect dendritic configurations",
 		dendritic_note,
 		dendritic,
+		cx,
+	))
+	.child(setting(
+		"Quick install",
+		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
+		quick_install,
 		cx,
 	))
 	.into_any_element()
