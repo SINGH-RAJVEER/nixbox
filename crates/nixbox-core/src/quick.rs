@@ -2,7 +2,7 @@
 //! straight away while the configuration, already written, waits for an
 //! explicit sync.
 //!
-//! Every front-end goes through this module, so the GUI, the TUI, and `nb`
+//! Every front-end goes through this module, so the GUI, the TUI, and `nixbox-cli`
 //! decide, run, record, and sync quick installs the same way. What they
 //! record lives in `state.json` ([`QuickState`]), so a quick install made in
 //! one front-end is synced, and its profile entries cleaned up, by any other.

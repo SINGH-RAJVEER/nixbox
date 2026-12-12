@@ -1,6 +1,6 @@
 [package]
 name = "nixbox-cli"
-default-run = "nb"
+default-run = "nixbox-cli"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -13,7 +13,7 @@ categories.workspace = true
 description = "Command-line package manager for NixOS and Home Manager, with no user interface"
 
 [[bin]]
-name = "nb"
+name = "nixbox-cli"
 path = "src/main.rs"
 
 [dependencies]

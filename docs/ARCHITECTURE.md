@@ -10,7 +10,7 @@ NixBox is a local application with three front-ends: a terminal UI, a command li
 flowchart LR
 		GUIUser[Desktop user] --> GUI[nixbox-gui]
 		User[Terminal user] --> TUI[nixbox]
-		Script[Scripts and SSH] --> CLI[nb]
+		Script[Scripts and SSH] --> CLI[nixbox-cli]
 		CLI --> Cmd[nixbox-cmd]
 		GUI --> Core[nixbox-core]
 		TUI --> Core
@@ -40,7 +40,7 @@ The workspace uses Rust edition 2024 and contains seven crates. The dependency d
 | `nixbox-core` | The headless engine: the `Op` every front-end queues, the persisted `state.json` format, manifest mutation, import wiring, external-package scanning, flake input and output installation, rebuild command selection and privilege escalation, the NixOS settings browser's curated pages, namespace tree, search, editor groups, and edit locks, structured rebuild progress (`progress.rs`), and the `Session` that drives queued ops through rebuilds for the interactive front-ends. Reports progress through a `Reporter` rather than writing to a terminal. | `nixbox-config`, `nixbox-nix`. |
 | `nixbox-cmd` | CLI command parsing, non-interactive commands, rendering, and tracing. Used only by the CLI package. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
 | `nixbox-tui` | Independently installed terminal UI, installing the `nixbox` command, with its own interface argument parser, event loop, and session. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
-| `nixbox-cli` | Independently installed CLI, installing only `nb`. | `nixbox-cmd`. |
+| `nixbox-cli` | Independently installed CLI, installing only `nixbox-cli`. | `nixbox-cmd`. |
 | `nixbox` | Desktop package installing `nixbox-gui`. The default Cargo build is a Nix launcher; `native` builds the GUI and askpass helper. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix` with `native`. |
 
 The crates.io publish order is `nixbox-config`, `nixbox-nix`, `nixbox-core`, `nixbox-cmd`, `nixbox-tui`, `nixbox-cli`, then `nixbox`. `nixbox-nix` reads its formatting style from `nixbox-config`, the only leaf. The engine sits on both libraries, the command tree sits on the engine, and only the CLI sits on the command tree. GUI and TUI use the engine directly.
@@ -51,9 +51,9 @@ The GUI, TUI, and CLI are independent installs. Neither UI depends on `nixbox-cm
 
 Nothing the command line needs lives in the UI crate: the theme names the settings file accepts are declared in `nixbox-config` and the persisted-state format in `nixbox-core`, each with a test in the UI crate asserting the two stay in step.
 
-The GUI owns `nixbox-gui`, the TUI owns `nixbox`, and the CLI owns `nb`. Their names do not collide in one profile. The CLI entry point passes `CARGO_BIN_NAME` to `run_from` for usage, completions, and hints.
+The GUI owns `nixbox-gui`, the TUI owns `nixbox`, and the CLI owns `nixbox-cli`. Their names do not collide in one profile. The CLI entry point passes `CARGO_BIN_NAME` to `run_from` for usage, completions, and hints.
 
-Every front-end goes through the same engine, so a change applied by `nb install`, in the TUI, or in the GUI takes the identical code path. The TUI and the GUI also share the `Session`, so queue batching, rebuild cancellation, the build log, and recovery behave the same in both. The engine is also what keeps `state.json` compatible between them: the queue holds `nixbox_core::Op` values verbatim, and the TUI's `QueuedOp` is a re-export of that type rather than a parallel definition.
+Every front-end goes through the same engine, so a change applied by `nixbox-cli install`, in the TUI, or in the GUI takes the identical code path. The TUI and the GUI also share the `Session`, so queue batching, rebuild cancellation, the build log, and recovery behave the same in both. The engine is also what keeps `state.json` compatible between them: the queue holds `nixbox_core::Op` values verbatim, and the TUI's `QueuedOp` is a re-export of that type rather than a parallel definition.
 
 ## Configuration version control
 
@@ -115,7 +115,7 @@ sequenceDiagram
 		T->>Q: Persist state and continue next target when allowed
 ```
 
-The queue contains `Install`, `InstallFlake`, `InstallFlakePackage`, `UninstallFlake`, `UninstallFlakeOutput`, `Uninstall`, `Migrate`, `MigrateAcross`, `MigrateFlakePackage`, `SetOptions`, `SetupProfile`, and `TeardownProfile` variants. `MigrateAcross` belongs to its destination target even though it also edits the source target's main file. `Session::enqueue` skips an op when the same work is already waiting (`Op::duplicates`). `Session::drain` takes the target from the first queued operation, removes every queued operation for that target, applies them in their existing order, and launches one activation: a profile build when the target is in profile mode and every applied op only changes packages, a rebuild otherwise. A failed op does not count towards that choice. With `quick_install` set, a configuration-mode batch made only of package installs and removals skips activation: `drain` writes it, marks the target unsynced, and runs `nix profile` changes from `quick.rs` in the build slot instead. `Session::sync` later switches each unsynced target, and any successful configuration switch removes the profile entries quick installs recorded for its target. The CLI's `execute_with` and `run_activation` apply the same `quick` rules and `QuickState` bookkeeping, and `nb sync` mirrors `Session::sync`, so every front-end records and clears quick installs in `state.json` alike. See [Quick install](QUICK_INSTALL.md). Operations for the other target remain queued.
+The queue contains `Install`, `InstallFlake`, `InstallFlakePackage`, `UninstallFlake`, `UninstallFlakeOutput`, `Uninstall`, `Migrate`, `MigrateAcross`, `MigrateFlakePackage`, `SetOptions`, `SetupProfile`, and `TeardownProfile` variants. `MigrateAcross` belongs to its destination target even though it also edits the source target's main file. `Session::enqueue` skips an op when the same work is already waiting (`Op::duplicates`). `Session::drain` takes the target from the first queued operation, removes every queued operation for that target, applies them in their existing order, and launches one activation: a profile build when the target is in profile mode and every applied op only changes packages, a rebuild otherwise. A failed op does not count towards that choice. With `quick_install` set, a configuration-mode batch made only of package installs and removals skips activation: `drain` writes it, marks the target unsynced, and runs `nix profile` changes from `quick.rs` in the build slot instead. `Session::sync` later switches each unsynced target, and any successful configuration switch removes the profile entries quick installs recorded for its target. The CLI's `execute_with` and `run_activation` apply the same `quick` rules and `QuickState` bookkeeping, and `nixbox-cli sync` mirrors `Session::sync`, so every front-end records and clears quick installs in `state.json` alike. See [Quick install](QUICK_INSTALL.md). Operations for the other target remain queued.
 
 File mutation happens before the rebuild. A failed rebuild does not restore previous files. This matches the recovery model: an interrupted rebuild can run again because the edited files already represent the requested state.
 
@@ -145,7 +145,7 @@ The dendritic integration discovers import trees, resolves the selected host or 
 ### `nixbox-core`
 
 - `op.rs` defines `Op`, the unit of work both front-ends queue. Its variant and field names are an on-disk format, because the queue is persisted verbatim in `state.json`.
-- `state.rs` defines `PersistedState` and `InProgress`, the `state.json` format, and its load, save, and clear operations. It lives here rather than in the UI crate because `nb resume` reads the same file.
+- `state.rs` defines `PersistedState` and `InProgress`, the `state.json` format, and its load, save, and clear operations. It lives here rather than in the UI crate because `nixbox-cli resume` reads the same file.
 - `engine.rs` owns `Engine`, which holds the settings and both manifests, applies an `Op`, writes the managed file, wires the import into the main config, stages files for Git-aware flake evaluation, and installs or removes flake inputs and outputs.
 - `options.rs` defines `OptionChange`, picks the configuration an option query evaluates (`load_options`), and applies `Op::SetOptions` by writing option lines into the main file. It also holds the editing rules both front-ends share: why an option is locked, the values a choice offers, how typed text is read as a value, how an evaluated value is summarized, which options NixBox sets (`Engine::sets_option`), and what the queue holds for an option (`Session::queued_option`).
 - `rebuild.rs` selects the rebuild command for a target, reports when a Home Manager rebuild falls back to `nixos-rebuild`, applies the `Escalation` (plain `sudo`, or `sudo -A` with an askpass helper), and `run_activation` runs either a profile build or a rebuild as one sequence with a single verdict, racing the cancel signal. The CLI and the `Session` both use it.
@@ -161,7 +161,7 @@ The dendritic integration discovers import trees, resolves the selected host or 
 ### `nixbox-cmd`
 
 - `lib.rs` runs the independently installed CLI command tree, initializes tracing and Tokio, and resets SIGPIPE for pipelines.
-- `cli.rs` defines the Clap command tree, the global `--target`, `--channel`, and `--json` flags, and dispatch. The `nb` entry point turns a bare invocation into `--help`; a direct `run_from` caller that reaches `cli.rs` with no subcommand gets the no-interface message and exits `1`.
+- `cli.rs` defines the Clap command tree, the global `--target`, `--channel`, and `--json` flags, and dispatch. The `nixbox-cli` entry point turns a bare invocation into `--help`; a direct `run_from` caller that reaches `cli.rs` with no subcommand gets the no-interface message and exits `1`.
 - `apply.rs` is the shared path for every command that changes configuration: confirmation, the dry run, writing, the rebuild, and the exit code.
 - `commands/` holds one module per subcommand.
 - `commands/mod.rs` also holds `search_packages`, the shared lookup behind `search` and `install`: it prefers the cached package catalog and falls back to live search, and an explicit `--channel` always searches live.
@@ -170,7 +170,7 @@ The dendritic integration discovers import trees, resolves the selected host or 
 
 ### `nixbox-cli`
 
-- The `nb` entry point shares `entry.rs`, which turns a bare invocation into `--help` and forwards the executable name and arguments to `nixbox_cmd::run_from`.
+- The `nixbox-cli` entry point shares `entry.rs`, which turns a bare invocation into `--help` and forwards the executable name and arguments to `nixbox_cmd::run_from`.
 
 
 ### `nixbox-tui`

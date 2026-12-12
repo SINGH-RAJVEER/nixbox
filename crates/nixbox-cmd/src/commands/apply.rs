@@ -1,4 +1,4 @@
-//! `nb apply` — rewrite the managed file and activate it, changing nothing.
+//! `nixbox-cli apply` — rewrite the managed file and activate it, changing nothing.
 //!
 //! This is what you run after `--no-rebuild`, after an activation that failed,
 //! or when something else edited the generated file. A target with a package

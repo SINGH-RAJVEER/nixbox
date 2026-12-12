@@ -1,4 +1,4 @@
-//! `nb config migrate` — adopt legacy modules into the target's existing configuration.
+//! `nixbox-cli config migrate` — adopt legacy modules into the target's existing configuration.
 
 use std::process::ExitCode;
 
@@ -76,7 +76,9 @@ pub async fn run(options: &Options, global: &GlobalArgs) -> Result<ExitCode> {
 	}
 	config_migration::apply(&config, &plan)?;
 	if !global.json {
-		println!("Migrated. Run `nb apply` or rebuild to activate; nothing has been built yet.");
+		println!(
+			"Migrated. Run `nixbox-cli apply` or rebuild to activate; nothing has been built yet."
+		);
 	}
 	Ok(ExitCode::SUCCESS)
 }
