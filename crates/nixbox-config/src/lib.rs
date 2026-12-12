@@ -116,6 +116,16 @@ impl Target {
 const MAX_RECENT_SEARCHES: usize = 20;
 pub const DEFAULT_CHANNEL: &str = "nixpkgs-26.05";
 
+/// The public build stamp for a nightly or the Cargo version for a stable release.
+pub fn release_version() -> &'static str {
+	env!("CARGO_PKG_VERSION_PRE")
+		.strip_prefix("nightly.")
+		.and_then(|suffix| suffix.split('.').next())
+		.filter(|stamp| stamp.contains('T') && stamp.ends_with('Z'))
+		.or(option_env!("NIXBOX_BUILD_STAMP"))
+		.unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
 /// Identity shared by every operation in one session and its recovery file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConfigurationIdentity {

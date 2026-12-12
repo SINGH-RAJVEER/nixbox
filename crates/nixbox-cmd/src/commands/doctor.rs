@@ -1,4 +1,4 @@
-//! `nb doctor` — check the things nixbox assumes about your setup.
+//! `nixbox-cli doctor` — check the things nixbox assumes about your setup.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -141,7 +141,7 @@ fn config_dir_exists(config_dir: &Path) -> Check {
 			name: "config dir",
 			level: Level::Fail,
 			detail: format!(
-				"{} does not exist; create it, run `nb config set config-dir <path>`, or set NIXBOX_CONFIG_DIR",
+				"{} does not exist; create it, run `nixbox-cli config set config-dir <path>`, or set NIXBOX_CONFIG_DIR",
 				config_dir.display()
 			),
 		}
@@ -203,7 +203,7 @@ fn flake_file(engine: &Engine) -> Check {
 			name: "flake.nix",
 			level: Level::Warn,
 			detail: format!(
-				"{} does not bind `inputs` (outputs = inputs@{{ ... }}); `nb flake add` will \
+				"{} does not bind `inputs` (outputs = inputs@{{ ... }}); `nixbox-cli flake add` will \
                  refuse until it does",
 				path.display()
 			),
@@ -286,8 +286,9 @@ async fn gh_available() -> Check {
 		Check {
 			name: "gh",
 			level: Level::Warn,
-			detail: "`gh` is missing or not logged in; `nb flake search` needs `gh auth login`"
-				.into(),
+			detail:
+				"`gh` is missing or not logged in; `nixbox-cli flake search` needs `gh auth login`"
+					.into(),
 		}
 	}
 }

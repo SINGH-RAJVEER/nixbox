@@ -1,4 +1,4 @@
-//! `nb scan` — packages declared by hand in the user's own config.
+//! `nixbox-cli scan` — packages declared by hand in the user's own config.
 
 use std::process::ExitCode;
 
