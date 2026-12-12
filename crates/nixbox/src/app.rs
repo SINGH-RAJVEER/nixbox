@@ -16,7 +16,7 @@ use gpui_kit::{
 	App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task,
 	UniformListScrollHandle, Window, actions,
 };
-use nixbox_config::{TabLabels, Target, config_dir_from_env};
+use nixbox_config::{IndentStyle, NixFormat, TabLabels, Target, config_dir_from_env};
 use nixbox_core::progress::{StepKind, StepState};
 use nixbox_core::search::{catalog_cache_path, search_packages};
 use nixbox_core::{
@@ -1102,6 +1102,17 @@ impl NixboxApp {
 		self.save_config(format!("Close button {state}."), cx);
 	}
 
+	/// Takes effect the next time each managed file is written, so it never
+	/// edits the configuration on its own.
+	pub fn set_nix_format(&mut self, format: NixFormat, cx: &mut Context<Self>) {
+		self.session.engine.config.nix_format = format;
+		let indent = match format.indent {
+			IndentStyle::Tabs => "tabs".to_string(),
+			IndentStyle::Spaces => format!("{} spaces", format.indent_width),
+		};
+		self.save_config(format!("Managed Nix files indent with {indent}."), cx);
+	}
+
 	pub fn set_dendritic_detection(&mut self, enabled: bool, cx: &mut Context<Self>) {
 		if !self.nixos.staged.is_empty()
 			|| self
@@ -1874,6 +1885,82 @@ mod tests {
 		})
 		.expect("window");
 	}
+	#[gpui_kit::test]
+	async fn nix_format_settings_save_indent_width_and_blank_lines(cx: &mut TestAppContext) {
+		use nixbox_config::{IndentStyle, NixFormat};
+
+		if !nixbox_core::test_support::in_isolated_settings(
+			"app::tests::nix_format_settings_save_indent_width_and_blank_lines",
+		) {
+			return;
+		}
+
+		cx.update(gpui_kit::init);
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let (session, build_rx) = Session::new(Engine::from_parts(
+			Config::default(),
+			Manifest::default(),
+			Manifest::default(),
+			Vec::new(),
+		));
+		let handle = cx.open_window(size(px(1180.), px(1400.)), |window, cx| {
+			let app = cx.new(|cx| {
+				let mut app = NixboxApp::new(
+					session.without_persistence(),
+					build_rx,
+					runtime.handle().clone(),
+					window,
+					cx,
+				);
+				app.page = Page::Settings;
+				app
+			});
+			Root::new(app, window, cx)
+		});
+
+		cx.update_window(handle.into(), |_, window, cx| {
+			window.render_frame(cx);
+			window
+				.within("nix-indent-width")
+				.click("nix-indent-width-2", cx);
+			assert!(!nixbox_config::settings_path().unwrap().exists());
+
+			window.within("nix-indent").click("spaces", cx);
+			assert_eq!(
+				Config::load_or_default().unwrap().nix_format,
+				NixFormat {
+					indent: IndentStyle::Spaces,
+					..NixFormat::default()
+				}
+			);
+			window
+				.within("nix-indent-width")
+				.click("nix-indent-width-2", cx);
+			window
+				.within("nix-blank-lines")
+				.click("nix-blank-lines-0", cx);
+			let spaces = NixFormat {
+				indent: IndentStyle::Spaces,
+				indent_width: 2,
+				max_blank_lines: 0,
+			};
+			assert_eq!(Config::load_or_default().unwrap().nix_format, spaces);
+
+			window.within("nix-indent").click("tabs", cx);
+			assert_eq!(
+				Config::load_or_default().unwrap().nix_format,
+				NixFormat {
+					indent: IndentStyle::Tabs,
+					..spaces
+				}
+			);
+		})
+		.unwrap();
+	}
+
 	#[gpui_kit::test]
 	async fn configuration_picker_renders_choices_and_blocks_queued_target_changes(
 		cx: &mut TestAppContext,

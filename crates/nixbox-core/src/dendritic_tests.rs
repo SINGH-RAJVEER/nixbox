@@ -992,3 +992,69 @@ fn flake_package_migration_keeps_the_output_and_releases_only_its_unused_input()
 			.contains("pkgs.git")
 	);
 }
+
+#[test]
+fn dendritic_writes_and_reloads_space_formatted_modules() {
+	use nixbox_config::{IndentStyle, NixFormat};
+	use nixbox_nix::SettingValue;
+
+	let dir = crate::tests::temp_dir("dendritic-format");
+	fixture(&dir);
+	let mut config = dir.config();
+	config.nix_format = NixFormat {
+		indent: IndentStyle::Spaces,
+		indent_width: 2,
+		max_blank_lines: 0,
+	};
+	let mut engine = Engine::with_config(config).unwrap();
+	engine
+		.apply(
+			&Op::Install {
+				hit: crate::tests::hit("hello"),
+				scope: Target::HomeManager,
+			},
+			&mut SilentReporter,
+		)
+		.unwrap();
+	let packages =
+		std::fs::read_to_string(engine.config.managed_file_for(Target::HomeManager)).unwrap();
+	assert!(packages.contains("\n    pkgs.hello\n"));
+
+	for op in [
+		Op::SetOptions {
+			changes: vec![crate::OptionChange {
+				path: vec!["programs".into(), "git".into(), "enable".into()],
+				value: Some(SettingValue::Bool(true)),
+			}],
+			scope: Target::HomeManager,
+		},
+		Op::SetupProfile {
+			scope: Target::HomeManager,
+			home_inside_nixos: true,
+		},
+	] {
+		engine.apply(&op, &mut SilentReporter).unwrap();
+	}
+
+	let config = engine.config.clone();
+	let profile = std::fs::read_to_string(config.managed_file_for(Target::HomeManager)).unwrap();
+	let settings = std::fs::read_to_string(config.settings_file_for(Target::HomeManager)).unwrap();
+	let integration = std::fs::read_to_string(config.home_integration_file()).unwrap();
+	for module in [&profile, &settings, &integration] {
+		assert!(module.contains("\n  flake.modules."));
+		assert!(!module.contains("\n\n"));
+	}
+	assert!(profile.contains("\n      pkgs.hello\n"));
+	assert!(profile.contains("\n\t\t\t\trun mkdir -p "));
+	assert!(settings.contains("\n  programs.git.enable = true;\n"));
+	assert!(integration.contains("\n  environment.profiles = [ "));
+
+	assert!(Layout::discover(&config.config_root()).unwrap().is_some());
+	let reloaded = Engine::with_config(config).unwrap();
+	assert!(reloaded.home_manifest.packages.contains("hello"));
+	assert_eq!(reloaded.home_manifest.mode, PackageMode::Profile);
+	assert_eq!(
+		reloaded.settings_for(Target::HomeManager),
+		engine.settings_for(Target::HomeManager)
+	);
+}

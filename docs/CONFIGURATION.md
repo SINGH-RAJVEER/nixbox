@@ -17,6 +17,11 @@ The complete shape is:
 	"tab_labels": "icons-and-names",
 	"close_button": true,
 	"dendritic_detection": true,
+	"nix_format": {
+		"indent": "tabs",
+		"indent_width": 4,
+		"max_blank_lines": 1
+	},
 	"telemetry": {
 		"enabled": false,
 		"consent_version": 0,
@@ -41,6 +46,9 @@ The complete shape is:
 | `tab_labels` | `icons-and-names` | What the desktop GUI's navigation tabs show. Valid values are `icons`, `icons-and-names`, and `names`. `nb config set tab-labels` accepts the same values. |
 | `close_button` | `true` | Whether the desktop GUI shows a GTK-style close button at the top right. `nb config set close-button` accepts `true` or `false`. |
 | `dendritic_detection` | `true` | Detect supported flake-parts/import-tree configurations and use their native modules and output pickers. The GUI's Detect dendritic configurations switch and `nb config set dendritic-detection true` or `false` control it. Off uses conventional file placement; dendritic writes and rebuilds require enabling detection again. |
+| `nix_format.indent` | `tabs` | Indentation for the Nix files NixBox generates. Valid values are `tabs` and `spaces`. Set it with `nb config set nix-indent`, GUI Settings > Managed file indentation, or TUI Settings > Nix indent. See [Formatting](MANAGED_FILES.md#formatting). |
+| `nix_format.indent_width` | `4` | Spaces per level, from 1 to 8, when `indent` is `spaces`. `nb config set nix-indent-width` sets it. The GUI offers 2, 4, and 8. |
+| `nix_format.max_blank_lines` | `1` | The most consecutive blank lines kept in generated files, from 0 to 3. `nb config set nix-blank-lines` sets it. |
 | `telemetry.enabled` | `false` | Saved telemetry consent. Missing fields on upgrades stay disabled. The shared recipient is `https://telemetry.rajveer.tech/v1/telemetry`. |
 | `telemetry.consent_version` | `0` | Version of the disclosed collection contract. A saved enablement is valid only for the current version, `3`, which discloses the selected recipient. |
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
@@ -49,9 +57,11 @@ The complete shape is:
 | `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox scans and imports its generated Home Manager modules into. |
 | `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox scans and imports its generated NixOS modules into. |
 
-NixBox saves settings immediately after selecting an input mode, theme, tab labels, close button, configuration location, target, or channel. Writers use a persistent `settings.lock` sibling to serialize updates, write formatted JSON to a private temporary file, synchronize it, and atomically replace the settings file. A linked settings file keeps its symlink; writers update and lock the resolved target. Invalid existing settings are never overwritten by a preference save.
+NixBox saves settings immediately after selecting an input mode, theme, tab labels, close button, Nix formatting, configuration location, target, or channel. Writers use a persistent `settings.lock` sibling to serialize updates, write formatted JSON to a private temporary file, synchronize it, and atomically replace the settings file. A linked settings file keeps its symlink; writers update and lock the resolved target. Invalid existing settings are never overwritten by a preference save.
 
 Ordinary saves preserve the latest telemetry consent from disk, even if an older open instance still holds an enabled snapshot. The shared `Config::set_telemetry_enabled` function is the only application path that persists explicit consent changes, and it updates consent without overwriting other saved preferences. Failed opt-out saves leave that instance disabled but do not confirm an opt-out for other instances. Removing the settings file also makes a later ordinary save use disabled telemetry defaults.
+
+Saving settings from a release without `nix_format` drops that field.
 
 The optional `nixos_host`, `home_user`, and `home_configuration` fields default to automatic selection. Standalone `home_configuration` is mutually exclusive with a NixOS host. These saved names are separate from the install scope. CLI global flags override them for one invocation. Resolved tree paths and legacy-placement flags are runtime discovery data and are never saved.
 

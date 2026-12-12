@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
+use nixbox_config::NixFormat;
 use rnix::{SyntaxKind as Kind, SyntaxNode};
 use serde::Serialize;
 
@@ -1184,6 +1185,12 @@ impl Layout {
 	}
 
 	pub fn render(&self, path: &Path, content: &str) -> Result<String> {
+		self.render_indented(path, content, "\t")
+	}
+
+	/// Wraps `content` as a flake-parts module whose own two lines use
+	/// `unit` for indentation. The body is kept verbatim.
+	fn render_indented(&self, path: &Path, content: &str, unit: &str) -> Result<String> {
 		let name = path
 			.file_name()
 			.and_then(|name| name.to_str())
@@ -1238,7 +1245,7 @@ impl Layout {
 		};
 		// Preserve the body verbatim, including indentation within Nix strings.
 		let output = format!(
-			"{header}{MARKER}\n# nixbox:output {}\n# nixbox:user {}\n{{ config, inputs, ... }}:\n{{\n\tflake.modules.{class}.{key} =\n{inner};\n\t{attachment} = [ config.flake.modules.{class}.{key} ];\n}}\n",
+			"{header}{MARKER}\n# nixbox:output {}\n# nixbox:user {}\n{{ config, inputs, ... }}:\n{{\n{unit}flake.modules.{class}.{key} =\n{inner};\n{unit}{attachment} = [ config.flake.modules.{class}.{key} ];\n}}\n",
 			encode_name(&self.host),
 			self.home_user
 				.as_deref()
@@ -1251,7 +1258,11 @@ impl Layout {
 }
 
 /// Write the generated module and its root import as one recoverable edit.
-pub(crate) fn write(path: &Path, content: String) -> Result<()> {
+///
+/// `style` formats the module body; files nixbox does not own never pass
+/// through here.
+pub(crate) fn write(path: &Path, content: String, style: &NixFormat) -> Result<()> {
+	let content = crate::format::format(&content, style);
 	let parent = path.parent().context("managed file has no directory")?;
 	let previous = fs::read(path).ok();
 	if let Some(layout) = Layout::for_file(path)? {
@@ -1265,7 +1276,7 @@ pub(crate) fn write(path: &Path, content: String) -> Result<()> {
 			"{} is a conventional module; automatic conversion of existing managed modules is not supported yet",
 			path.display()
 		);
-		let rendered = layout.render(path, &content)?;
+		let rendered = layout.render_indented(path, &content, &style.unit())?;
 		let flake = layout.root.join("flake.nix");
 		let old_flake = fs::read_to_string(&flake)?;
 		let updated = layout.updated_imports(path)?;

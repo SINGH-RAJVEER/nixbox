@@ -33,6 +33,8 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 
 `nb config set dendritic-detection false` disables native discovery and uses conventional file placement. Set it to `true` to restore automatic dendritic handling. Saved work must be completed or discarded before changing modes. Disabled detection refuses writes or rebuilds in a dendritic tree; it does not convert the tree to a conventional layout.
 
+`nb config set nix-indent spaces`, `nb config set nix-indent-width 2`, and `nb config set nix-blank-lines 0` change how generated Nix files are formatted. `nix-indent` accepts `tabs` or `spaces`, `nix-indent-width` 1 to 8, and `nix-blank-lines` 0 to 3. The style applies the next time each generated file is written. See [Formatting](MANAGED_FILES.md#formatting).
+
 | Command | Purpose |
 | --- | --- |
 | `nb search <query>` | Search the active channel. `-n` limits the result count. Uses the local package catalog when one is available and falls back to live search otherwise; `--channel` always searches live. |

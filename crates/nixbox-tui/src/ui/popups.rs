@@ -1,10 +1,13 @@
+use nixbox_config::IndentStyle;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, List, ListItem, ListState};
 
 use super::titled_panel;
-use crate::app::{App, CHANNELS, INPUT_MODES, SettingsPage, TARGETS};
+use crate::app::{
+	App, CHANNELS, INPUT_MODES, NIX_INDENTS, SettingsPage, TARGETS, nix_indent_label,
+};
 use crate::theme;
 
 pub(super) fn draw_settings_popup(f: &mut Frame, app: &App) {
@@ -87,6 +90,14 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 						.or(app.session.engine.config.home_configuration.as_deref())
 						.unwrap_or("Select output")
 				),
+				format!(
+					"  {:<12} {}  >",
+					"Nix indent",
+					nix_indent_label(
+						app.session.engine.config.nix_format.indent,
+						app.session.engine.config.nix_format.indent_width
+					)
+				),
 			],
 			selected,
 		),
@@ -167,6 +178,23 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 				68,
 			));
 			(" Share basic usage data ", labels, selected)
+		}
+		SettingsPage::NixIndent => {
+			let format = app.session.engine.config.nix_format;
+			(
+				" Nix indent ",
+				NIX_INDENTS
+					.iter()
+					.map(|&(indent, width)| {
+						option_label(
+							&nix_indent_label(indent, width),
+							indent == format.indent
+								&& (indent == IndentStyle::Tabs || width == format.indent_width),
+						)
+					})
+					.collect(),
+				selected,
+			)
 		}
 		SettingsPage::TelemetryPreview => (
 			" Synthetic example, nothing sent ",
