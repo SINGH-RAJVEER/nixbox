@@ -7,6 +7,8 @@ mod delta;
 #[cfg(feature = "native")]
 mod keyboard;
 #[cfg(feature = "native")]
+mod migration;
+#[cfg(feature = "native")]
 mod model;
 #[cfg(feature = "native")]
 mod native;

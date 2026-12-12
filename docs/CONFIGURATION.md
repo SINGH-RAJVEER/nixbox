@@ -17,6 +17,7 @@ The complete shape is:
 	"tab_labels": "icons-and-names",
 	"close_button": true,
 	"dendritic_detection": true,
+	"config_migration": false,
 	"telemetry": {
 		"enabled": false,
 		"consent_version": 0,
@@ -41,13 +42,14 @@ The complete shape is:
 | `tab_labels` | `icons-and-names` | What the desktop GUI's navigation tabs show. Valid values are `icons`, `icons-and-names`, and `names`. `nb config set tab-labels` accepts the same values. |
 | `close_button` | `true` | Whether the desktop GUI shows a GTK-style close button at the top right. `nb config set close-button` accepts `true` or `false`. |
 | `dendritic_detection` | `true` | Detect supported flake-parts/import-tree configurations and use their native modules and output pickers. The GUI's Detect dendritic configurations switch and `nb config set dendritic-detection true` or `false` control it. Off uses conventional file placement; dendritic writes and rebuilds require enabling detection again. |
+| `config_migration` | `false` | Enable configuration migration in Experimental settings and `nb config migrate`. |
 | `telemetry.enabled` | `false` | Saved telemetry consent. Missing fields on upgrades stay disabled. The shared recipient is `https://telemetry.rajveer.tech/v1/telemetry`. |
 | `telemetry.consent_version` | `0` | Version of the disclosed collection contract. A saved enablement is valid only for the current version, `3`, which discloses the selected recipient. |
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
 | `config_dir` | `null` | Optional configuration root. `null` uses `~/.config/nixos`; `NIXBOX_CONFIG_DIR` overrides it. |
 | `recent_searches` | `[]` | The schema can retain up to 20 non-empty package queries, newest first, with duplicates moved to the front. The current TUI neither adds queries to this field nor displays a recent-search screen. |
-| `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox scans and imports its generated Home Manager modules into. |
-| `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox scans and imports its generated NixOS modules into. |
+| `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox reads and edits for a conventional Home Manager configuration. |
+| `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox reads and edits for a conventional NixOS configuration. |
 
 NixBox saves settings immediately after selecting an input mode, theme, tab labels, close button, configuration location, target, or channel. Writers use a persistent `settings.lock` sibling to serialize updates, write formatted JSON to a private temporary file, synchronize it, and atomically replace the settings file. A linked settings file keeps its symlink; writers update and lock the resolved target. Invalid existing settings are never overwritten by a preference save.
 
@@ -61,7 +63,7 @@ GUI Settings, TUI Settings > Usage data, and `nb config set telemetry-enabled tr
 
 ## Configuration root
 
-NixBox detects the supported import-tree/flake-parts layout under this root. Named NixOS outputs and their directly attached Home Manager users are discovered from classed modules. `nixos_host` and `home_user` select a target; a unique host/user is selected automatically. Multiple hosts require an explicit host, and Home Manager writes require an explicit user when several are attached. New generated flake-parts modules live under the import-tree with a separate directory for each host/user. Existing root-level dendritic managed files retain their placement until explicit migration. `home_configuration` selects a standalone Home Manager output and clears the host selection. GUI/TUI Settings > Configuration lists discovered targets. Conventional main-file settings continue to describe conventional configurations. See [Dendritic support](DENDRITIC_PLAN.md).
+NixBox detects the supported import-tree/flake-parts layout under this root. Named NixOS outputs and their directly attached Home Manager users are discovered from classed modules. `nixos_host` and `home_user` select a target; a unique host/user is selected automatically. Multiple hosts require an explicit host, and Home Manager writes require an explicit user when several are attached. NixBox edits an existing classed module when the selected output or user owns a unique literal binding. Existing legacy files can be adopted with `nb config migrate-dendritic`. `home_configuration` selects a standalone Home Manager output and clears the host selection. GUI/TUI Settings > Configuration lists discovered targets. Conventional main-file settings continue to describe conventional configurations. See [Dendritic support](DENDRITIC_PLAN.md).
 
 The configuration root is, in order: `NIXBOX_CONFIG_DIR` when it is set, then the saved `config_dir` setting, then `$XDG_CONFIG_HOME/nixos`, normally `~/.config/nixos`. Change the saved location in GUI Settings or with `nb config set config-dir <path>`; an empty value returns to the default.
 
@@ -71,16 +73,12 @@ The configuration root determines these paths:
 | --- | --- |
 | `<root>/flake.nix` | Root flake modified by flake-module installation. |
 | `<root>/flake.lock` | Source of the exact nixpkgs revision used to build and validate the package catalog. |
-| `<root>/home.nix` | Default Home Manager entry file. |
-| `<root>/configuration.nix` | Preferred NixOS entry file when it exists. |
-| `<root>/nixbox-home-packages.nix` | Generated Home Manager nixpkgs packages, flake packages and module imports. |
-| `<root>/nixbox-system-packages.nix` | Generated NixOS nixpkgs packages, flake packages and module imports. |
-| `<root>/nixbox-home-settings.nix` | Home Manager package options set from the options panel. |
-| `<root>/nixbox-system-settings.nix` | NixOS package options set from the options panel. |
+| `<root>/home.nix` | Default Home Manager entry file. NixBox adds Home Manager packages, flake outputs and package options to it. |
+| `<root>/configuration.nix` | Preferred NixOS entry file when it exists. NixBox adds NixOS packages, flake outputs and package options to it. |
 
-If `<root>/configuration.nix` does not exist and `nixos_main_file` is unset, NixBox uses `/etc/nixos/configuration.nix`. The generated files still stay under the configuration root.
+If `<root>/configuration.nix` does not exist and `nixos_main_file` is unset, NixBox uses `/etc/nixos/configuration.nix`. The profile modules stay under the configuration root.
 
-Older `nixbox-home-flakes.nix` and `nixbox-system-flakes.nix` files are [merged automatically on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been updated.
+The generated package, flake and settings modules of earlier releases, such as `nixbox-home-packages.nix` and `nixbox-home-settings.nix`, are [folded into the main files on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been removed. Set `config_migration` to `true` before opening a legacy configuration to use the verified preview instead of the automatic upgrade.
 
 `NIXBOX_CONFIG_DIR` does not move `settings.json`, `state.json`, or the package catalog cache.
 
@@ -108,8 +106,8 @@ Every front-end reads and writes this one file. Starting the TUI restores whatev
 
 The format is defined by `nixbox-core`, not by the UI crate, so `nb` reads the same file.
 
-## Generated Nix files
+## Nix files NixBox edits
 
-Generated files begin with `# Managed by nixbox. Do not edit by hand.` NixBox rewrites each generated file from its parsed in-memory manifest rather than preserving arbitrary manual edits. Keep custom Nix expressions in your own modules and import the generated files.
+NixBox adds and removes single lines in your main files and leaves everything else in them as written, so you can edit them freely; it reads them again before every operation. The few files it still generates, such as the profile modules, begin with `# Managed by nixbox. Do not edit by hand.` and are rewritten whole.
 
-See [Managed files and package operations](MANAGED_FILES.md) for the exact generated forms and mutation rules.
+See [Managed files and package operations](MANAGED_FILES.md) for the exact forms and editing rules.

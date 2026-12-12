@@ -34,8 +34,8 @@ pub fn run(global: &GlobalArgs) -> Result<ExitCode> {
 		let targets: Vec<_> = TARGETS
 			.iter()
 			.map(|&target| {
-				let managed = engine.config.managed_file_for(target);
 				let main = engine.integration_file_for(target);
+				let managed = &main;
 				json!({
 					"target": target_name(target),
 					"active": target == engine.config.target,
@@ -86,8 +86,8 @@ pub fn run(global: &GlobalArgs) -> Result<ExitCode> {
 }
 
 fn target_block(engine: &Engine, target: Target) -> String {
-	let managed = engine.config.managed_file_for(target);
 	let main = engine.integration_file_for(target);
+	let managed = &main;
 	let active = if target == engine.config.target {
 		" (active)"
 	} else {
@@ -100,7 +100,7 @@ fn target_block(engine: &Engine, target: Target) -> String {
 		),
 		(
 			"  managed file",
-			format!("{}{}", managed.display(), exists_suffix(&managed)),
+			format!("{}{}", managed.display(), exists_suffix(managed)),
 		),
 		(
 			"  main file",

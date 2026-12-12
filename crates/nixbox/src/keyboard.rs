@@ -608,6 +608,8 @@ impl NixboxApp {
 					self.flake_picker_open = false;
 				} else if self.page == Page::Options {
 					self.close_options(window, cx);
+				} else if self.page == Page::Settings && self.shortcuts_open {
+					self.show_shortcuts(false, window, cx);
 				} else if self.page == Page::Settings {
 					self.set_page(self.keyboard_previous_page, window, cx);
 				}
@@ -1105,9 +1107,21 @@ mod tests {
 		cx.update_window(window, |_, window, cx| {
 			window.render_frame(cx);
 			assert!(window.within("input-mode").find("Normal mode").visible());
-			assert!(window.try_find("shortcut-apply-focus-search").is_some());
+			assert!(window.try_find("shortcut-apply-focus-search").is_none());
+			assert!(window.try_find("open-shortcuts").is_some());
 		})
 		.expect("settings");
+		cx.update_window(window, |_, window, cx| {
+			app.update(cx, |app, cx| app.show_shortcuts(true, window, cx));
+			window.render_frame(cx);
+			assert!(window.try_find("shortcut-apply-focus-search").is_some());
+		})
+		.expect("shortcuts");
+		cx.simulate_keystrokes(window, "escape");
+		app.read_with(cx, |app, _| {
+			assert_eq!(app.page, Page::Settings);
+			assert!(!app.shortcuts_open);
+		});
 		cx.simulate_keystrokes(window, "ctrl-s");
 		app.read_with(cx, |app, _| assert_eq!(app.page, Page::Packages));
 		app.update(cx, |app, _| app.nixos.initialized = true);
@@ -1216,6 +1230,7 @@ mod tests {
 		cx.simulate_keystrokes(window, "ctrl-s");
 		cx.update_window(window, |_, window, cx| {
 			app.update(cx, |app, cx| {
+				app.show_shortcuts(true, window, cx);
 				app.keyboard.inputs["focus-search"].update(cx, |input, cx| {
 					input.set_value("", window, cx);
 					input.focus(window, cx);
@@ -1235,6 +1250,7 @@ mod tests {
 			);
 			assert!(app.status.contains("conflicts"));
 			assert_eq!(app.page, Page::Settings);
+			assert!(app.shortcuts_open);
 		});
 	}
 
