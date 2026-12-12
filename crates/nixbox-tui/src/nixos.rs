@@ -21,7 +21,7 @@ use nixbox_nix::options::OptionKind;
 use nixbox_nix::settings::{OptionPath, SettingValue, option_path_display};
 use nixbox_nix::system_options::{
 	EditableOption, NixosConfiguration, SystemOption, discover_hosts, discover_options,
-	inspect_group,
+	inspect_group_in,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -379,20 +379,23 @@ fn evaluate(app: &mut App, tx: &mpsc::Sender<AppEvent>, paths: Vec<OptionPath>) 
 	}
 	app.nixos.abort_inspection();
 	app.nixos.inspecting = true;
-	let settings_file = app
-		.session
-		.engine
-		.config
-		.settings_file_for(Target::NixosSystem)
-		.file_name()
-		.map(|name| name.to_string_lossy().into_owned())
-		.unwrap_or_default();
+	let Ok(settings) = app.session.engine.settings_source_for(Target::NixosSystem) else {
+		app.nixos.inspecting = false;
+		return;
+	};
+	let settings_file = settings.source_name(&configuration.root);
 	let epoch = app.nixos.detail_epoch;
 	let tx = tx.clone();
 	app.nixos.detail_task = Some(tokio::spawn(async move {
-		let result = inspect_group(&configuration, &missing, &settings_file, EVALUATION_LIMIT)
-			.await
-			.map_err(|error| format!("{error:#}"));
+		let result = inspect_group_in(
+			&configuration,
+			&missing,
+			&settings_file,
+			&settings,
+			EVALUATION_LIMIT,
+		)
+		.await
+		.map_err(|error| format!("{error:#}"));
 		let _ = tx
 			.send(AppEvent::Nixos(Event::Group { epoch, result }))
 			.await;

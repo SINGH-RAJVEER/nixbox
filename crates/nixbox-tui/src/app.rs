@@ -69,6 +69,9 @@ pub(crate) enum SettingsPage {
 	TelemetryPreview,
 	Configurations,
 	NixIndent,
+	Experimental,
+	Migration,
+	Shortcuts,
 }
 
 /// The queue holds core ops verbatim, so what the TUI schedules is exactly
@@ -140,6 +143,11 @@ pub(crate) enum AppEvent {
 		error: String,
 	},
 	Build(BuildEvent),
+	/// A configuration migration step finished.
+	Migration {
+		epoch: u64,
+		finished: Box<crate::migration::Finished>,
+	},
 }
 
 /// The row currently under the cursor in the Installed tab.
@@ -196,6 +204,8 @@ pub(crate) struct App {
 	pub(crate) options_cache: HashMap<PanelKey, Arc<OptionSet>>,
 	pub(crate) options_epoch: u64,
 	pub(crate) options_task: Option<JoinHandle<()>>,
+	/// The configuration migration page.
+	pub(crate) migration: crate::migration::MigrationView,
 }
 
 impl App {
@@ -286,6 +296,7 @@ impl App {
 			options_cache: HashMap::new(),
 			options_epoch: 0,
 			options_task: None,
+			migration: Default::default(),
 		}
 	}
 

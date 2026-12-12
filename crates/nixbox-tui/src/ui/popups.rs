@@ -15,14 +15,20 @@ pub(super) fn draw_settings_popup(f: &mut Frame, app: &App) {
 	let area = f.area();
 	let popup_width: u16 = if matches!(
 		app.settings_page,
-		SettingsPage::Telemetry | SettingsPage::TelemetryPreview
+		SettingsPage::Telemetry
+			| SettingsPage::TelemetryPreview
+			| SettingsPage::Shortcuts
+			| SettingsPage::Experimental
+			| SettingsPage::Migration
 	) {
 		76
 	} else {
 		42
 	};
 	let (title, labels, selected) = settings_content(app);
-	let popup_height = labels.len() as u16 + 2;
+	let popup_height = u16::try_from(labels.len())
+		.unwrap_or(u16::MAX)
+		.saturating_add(2);
 	let x = area.x + area.width.saturating_sub(popup_width) / 2;
 	let y = area.y + area.height.saturating_sub(popup_height) / 2;
 	let popup_area = Rect::new(
@@ -90,15 +96,8 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 						.or(app.session.engine.config.home_configuration.as_deref())
 						.unwrap_or("Select output")
 				),
-				format!(
-					"  {:<13} {}",
-					"Quick install",
-					if app.session.engine.config.quick_install {
-						"On"
-					} else {
-						"Off"
-					}
-				),
+				format!("  {:<12} {}  >", "Experimental", "View"),
+				format!("  {:<12} {}  >", "Shortcuts", "View"),
 				format!(
 					"  {:<13} {}  >",
 					"Nix indent",
@@ -188,6 +187,38 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			));
 			(" Share basic usage data ", labels, selected)
 		}
+		SettingsPage::Experimental => {
+			let mut labels = vec![
+				option_label("Quick install", app.session.engine.config.quick_install),
+				option_label(
+					"Configuration migration",
+					app.session.engine.config.config_migration,
+				),
+			];
+			if app.session.engine.config.config_migration {
+				labels.push("  Preview configuration migration  >".into());
+			}
+			labels.push(String::new());
+			labels.extend(wrap(
+				"Quick install applies package changes to your profile and defers the rebuild. Press s on the Building tab to sync.",
+				68,
+			));
+			(" Experimental ", labels, selected)
+		}
+		SettingsPage::Migration => {
+			let mut labels = vec![
+				"  Verify preview or retry planning".into(),
+				"  Migrate and rebuild".into(),
+			];
+			labels.extend(app.migration.lines());
+			let selected = selected.min(labels.len() - 1);
+			(" Configuration migration ", labels, selected)
+		}
+		SettingsPage::Shortcuts => (
+			" Keyboard shortcuts ",
+			crate::shortcuts::lines(app.session.engine.config.input_mode),
+			selected,
+		),
 		SettingsPage::NixIndent => {
 			let format = app.session.engine.config.nix_format;
 			(

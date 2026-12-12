@@ -13,7 +13,7 @@ description = "Headless engine behind nixbox: manifest mutation, config wiring, 
 
 [features]
 # Helpers for front-end tests, including simulated builds and isolated settings.
-test-util = ["dep:tempfile"]
+test-util = []
 telemetry-receiver = ["dep:axum", "dep:rusqlite"]
 
 [dependencies]
@@ -30,10 +30,9 @@ webpki-roots = { workspace = true }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["net", "test-util"] }
 
 [[example]]

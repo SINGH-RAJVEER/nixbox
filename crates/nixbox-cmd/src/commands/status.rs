@@ -29,13 +29,15 @@ fn exists_suffix(path: &Path) -> &'static str {
 pub fn run(global: &GlobalArgs) -> Result<ExitCode> {
 	let engine = global.engine()?;
 	let settings = settings_path()?;
+	let quick = nixbox_core::QuickState::load();
+	let unsynced = quick.unsynced_for(&engine.config.identity());
 
 	if global.json {
 		let targets: Vec<_> = TARGETS
 			.iter()
 			.map(|&target| {
-				let managed = engine.config.managed_file_for(target);
 				let main = engine.integration_file_for(target);
+				let managed = &main;
 				json!({
 					"target": target_name(target),
 					"active": target == engine.config.target,
@@ -48,6 +50,8 @@ pub fn run(global: &GlobalArgs) -> Result<ExitCode> {
 					"package_mode": engine.manifest_for(target).mode,
 					"package_profile": nixbox_core::profile::profile_path(target).ok(),
 					"profile_setup": nixbox_core::profile::setup_status(&engine, target).name(),
+					"needs_sync": unsynced.contains(&target),
+					"quick_installs": quick.installs.iter().filter(|entry| entry.scope == target).map(|entry| &entry.element).collect::<Vec<_>>(),
 				})
 			})
 			.collect();
@@ -80,14 +84,17 @@ pub fn run(global: &GlobalArgs) -> Result<ExitCode> {
 	);
 
 	for target in TARGETS {
-		print!("{}", target_block(&engine, target));
+		print!(
+			"{}",
+			target_block(&engine, target, unsynced.contains(&target))
+		);
 	}
 	Ok(ExitCode::SUCCESS)
 }
 
-fn target_block(engine: &Engine, target: Target) -> String {
-	let managed = engine.config.managed_file_for(target);
+fn target_block(engine: &Engine, target: Target, needs_sync: bool) -> String {
 	let main = engine.integration_file_for(target);
+	let managed = &main;
 	let active = if target == engine.config.target {
 		" (active)"
 	} else {
@@ -100,7 +107,7 @@ fn target_block(engine: &Engine, target: Target) -> String {
 		),
 		(
 			"  managed file",
-			format!("{}{}", managed.display(), exists_suffix(&managed)),
+			format!("{}{}", managed.display(), exists_suffix(managed)),
 		),
 		(
 			"  main file",
@@ -118,6 +125,14 @@ fn target_block(engine: &Engine, target: Target) -> String {
 		(
 			"  profile setup",
 			nixbox_core::profile::setup_status(engine, target).describe(target),
+		),
+		(
+			"  sync",
+			if needs_sync {
+				"quick-installed changes wait for a rebuild; run `sync`".into()
+			} else {
+				"up to date".into()
+			},
 		),
 	]);
 	format!("\n{}{}\n{}", target_name(target), active, body)

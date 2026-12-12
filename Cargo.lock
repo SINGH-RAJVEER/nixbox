@@ -4673,6 +4673,7 @@ dependencies = [
  "libc",
  "nixbox-config",
  "rnix",
+ "rowan",
  "serde",
  "serde_json",
  "tempfile",

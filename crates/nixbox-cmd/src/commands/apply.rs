@@ -34,7 +34,7 @@ pub async fn run(args: &ApplyArgs, global: &GlobalArgs) -> Result<ExitCode> {
 		ops: Vec::new(),
 		summary: vec![format!(
 			"rewrite {} and activate {}",
-			engine.config.managed_file_for(scope).display(),
+			engine.integration_file_for(scope).display(),
 			target_name(scope),
 		)],
 	};

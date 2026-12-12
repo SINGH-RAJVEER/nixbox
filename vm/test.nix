@@ -33,7 +33,9 @@ testers.runNixOSTest {
 					pathsToLink = [ "/bin" "/sbin" "/share" "/lib" "/libexec" "/etc" ];
 					extraOutputsToInstall = [ "man" ];
 				};
-			in [ (profile [ pkgs.coreutils ]) (profile [ pkgs.git pkgs.coreutils ]) ];
+			# `hello` lets quick install run `nix profile add` without a
+			# substituter.
+			in [ pkgs.hello (profile [ pkgs.coreutils ]) (profile [ pkgs.git pkgs.coreutils ]) ];
 		};
 
 	# Run upgrade behavior immediately after boot, before the existing CLI
