@@ -1,4 +1,4 @@
-//! `nb remove` — stop tracking a package and rebuild.
+//! `nixbox-cli remove` — stop tracking a package and rebuild.
 
 use std::process::ExitCode;
 

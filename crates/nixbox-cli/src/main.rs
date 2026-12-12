@@ -1,6 +1,6 @@
-//! The `nb` binary: every CLI subcommand, no user interface.
+//! The `nixbox-cli` binary: every CLI subcommand, no user interface.
 //!
-//! The CLI package installs only `nb`. The terminal UI owns `nixbox` and the
+//! The CLI package installs only `nixbox-cli`. The terminal UI owns `nixbox` and the
 //! desktop package owns `nixbox-gui`.
 
 mod entry;

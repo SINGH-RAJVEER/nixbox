@@ -1,7 +1,7 @@
 # Driven by vm/test.nix against the VM that vm/host.nix describes.
 #
 # The test VM has no network, so everything here is scoped to what works
-# offline. `nb search` counts: it resolves against the nixpkgs pinned
+# offline. `nixbox-cli search` counts: it resolves against the nixpkgs pinned
 # into the guest registry. A real rebuild does not — it needs a substituter
 # for anything outside the system closure — so it belongs in the interactive
 # VM (`just vm`) rather than here.
@@ -13,11 +13,11 @@ machine.wait_for_unit("multi-user.target")
 
 
 def nixbox(args: str) -> str:
-	return machine.succeed("su -l tester -c 'nb " + args + "'")
+	return machine.succeed("su -l tester -c 'nixbox-cli " + args + "'")
 
 
 def nixbox_fails(args: str) -> str:
-	return machine.fail("su -l tester -c 'nb " + args + "'")
+	return machine.fail("su -l tester -c 'nixbox-cli " + args + "'")
 
 
 def managed() -> str:
@@ -66,7 +66,7 @@ with subtest("the managed file is imported and tracked by git"):
 
 with subtest("list reports what was migrated, as text and as json"):
 	assert "hello" in nixbox("list")
-	parsed = machine.succeed("su -l tester -c 'nb list --json' | jq -r '.[0].name'")
+	parsed = machine.succeed("su -l tester -c 'nixbox-cli list --json' | jq -r '.[0].name'")
 	assert parsed.strip() == "hello", parsed
 
 with subtest("a change without a terminal needs --yes"):
@@ -146,24 +146,24 @@ with subtest("resume applies a queue the TUI could have left behind"):
 with subtest("the separately installed CLI owns terminal commands"):
 	# Both binaries are on PATH, so this compares them on one machine rather
 	# than assuming the independently installed interfaces include commands.
-	cli = machine.succeed("su -l tester -c 'nb --help'")
-	assert "Usage: nb" in cli, cli
+	cli = machine.succeed("su -l tester -c 'nixbox-cli --help'")
+	assert "Usage: nixbox-cli" in cli, cli
 	assert "no user interface" in cli, cli
 	# A bare invocation shows help instead of opening an interface. The TUI
-	# owns `nixbox`, so `nb` must not try to fall back to it.
-	bare = machine.succeed("su -l tester -c 'nb'")
-	assert "Usage: nb" in bare, bare
-	machine.fail("su -l tester -c 'nb --tui'")
-	machine.fail("su -l tester -c 'nb --gui'")
+	# owns `nixbox`, so `nixbox-cli` must not try to fall back to it.
+	bare = machine.succeed("su -l tester -c 'nixbox-cli'")
+	assert "Usage: nixbox-cli" in bare, bare
+	machine.fail("su -l tester -c 'nixbox-cli --tui'")
+	machine.fail("su -l tester -c 'nixbox-cli --gui'")
 	# Hints name the binary that was actually run.
-	assert "nb" in machine.succeed(
-		"su -l tester -c 'nb completions bash' | tail -5"
+	assert "nixbox-cli" in machine.succeed(
+		"su -l tester -c 'nixbox-cli completions bash' | tail -5"
 	)
 	# And it does real work against the same managed file.
-	machine.succeed("su -l tester -c 'nb install hello --no-rebuild --yes'")
+	machine.succeed("su -l tester -c 'nixbox-cli install hello --no-rebuild --yes'")
 	assert "pkgs.hello" in managed(), managed()
 	assert "hello" in nixbox("list")
-	machine.succeed("su -l tester -c 'nb remove hello --no-rebuild --yes'")
+	machine.succeed("su -l tester -c 'nixbox-cli remove hello --no-rebuild --yes'")
 
 with subtest("resume --discard throws the queue away instead"):
 	machine.succeed(
@@ -178,7 +178,7 @@ with subtest("resume --discard throws the queue away instead"):
 
 # ── Flakes ─────────────────────────────────────────────────────────────────
 #
-# `nb flake add` first asks GitHub which outputs a flake has, and the VM
+# `nixbox-cli flake add` first asks GitHub which outputs a flake has, and the VM
 # has no network. Everything after that question is local text editing, so
 # the flake ops are queued exactly as the TUI queues them and applied with
 # `resume`, which runs the same engine code. Nothing here rebuilds: the new
@@ -263,7 +263,7 @@ with subtest("a queued flake package is wired in as a person would write it"):
 with subtest("flake list reports the managed package, as text and as json"):
 	listed = nixbox("flake list")
 	assert REPO in listed and "package" in listed and "default" in listed, listed
-	kind = machine.succeed("su -l tester -c 'nb flake list --json' | jq -r '.[0].kind'")
+	kind = machine.succeed("su -l tester -c 'nixbox-cli flake list --json' | jq -r '.[0].kind'")
 	assert kind.strip() == "package", kind
 
 with subtest("a second package from the same flake sits next to the first"):

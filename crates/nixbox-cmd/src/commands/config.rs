@@ -1,4 +1,4 @@
-//! `nb config` — read and change saved settings.
+//! `nixbox-cli config` — read and change saved settings.
 //!
 //! This is the only command that writes `settings.json`; `--target` and
 //! `--channel` stay scoped to a single invocation.
@@ -390,7 +390,7 @@ fn parse_telemetry(value: &str) -> Result<bool> {
 		"true" => Ok(true),
 		"false" => Ok(false),
 		_ => bail!(
-			"Telemetry settings accept only `true` or `false`. Run `nb telemetry status` for the collection disclosure and recipient"
+			"Telemetry settings accept only `true` or `false`. Run `nixbox-cli telemetry status` for the collection disclosure and recipient"
 		),
 	}
 }

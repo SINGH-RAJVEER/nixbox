@@ -26,7 +26,7 @@ use crate::{askpass, rendering};
 
 #[derive(clap::Parser)]
 #[command(
-	version,
+	version = nixbox_config::release_version(),
 	about = "NixBox desktop GUI",
 	after_help = "Terminal applications are separate installs. See Settings > Terminal applications for flake installation steps."
 )]

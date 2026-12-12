@@ -1,4 +1,4 @@
-//! `nb search` — query a nixpkgs channel.
+//! `nixbox-cli search` — query a nixpkgs channel.
 
 use std::process::ExitCode;
 

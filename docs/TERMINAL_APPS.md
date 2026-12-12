@@ -6,9 +6,9 @@ Install only the NixBox interfaces you want. The GUI and TUI use the shared engi
 | --- | --- |
 | `nixbox` | `nixbox-gui` |
 | `nixbox-tui` | `nixbox` |
-| `nixbox-cli` | `nb` |
+| `nixbox-cli` | `nixbox-cli` |
 
-Installing the GUI does not create terminal commands. The TUI package provides `nixbox`, which opens the terminal UI, and the CLI package provides `nb`. Neither package registers shell detection. The CLI has no `--gui` or `--tui` option, and bare `nb` shows CLI help. Open the GUI through the desktop entry or `nixbox-gui`.
+Installing the GUI does not create terminal commands. The TUI package provides `nixbox`, which opens the terminal UI, and the CLI package provides `nixbox-cli`. Neither package registers shell detection. The CLI has no `--gui` or `--tui` option, and bare `nixbox-cli` shows CLI help. Open the GUI through the desktop entry or `nixbox-gui`.
 
 ## Install from the flake
 
@@ -24,7 +24,7 @@ nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli
 
 ```sh
 nixbox
-nb --help
+nixbox-cli --help
 ```
 
 The GUI's Settings > Terminal applications shows these commands with copy buttons. Copying does not run a command or install anything. The GUI itself remains available as:
