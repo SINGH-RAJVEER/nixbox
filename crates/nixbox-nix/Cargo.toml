@@ -20,3 +20,4 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 libc = { workspace = true }
 rnix = "0.14"
+rowan = "0.16"

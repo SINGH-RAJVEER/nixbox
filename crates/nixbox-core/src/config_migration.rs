@@ -1,0 +1,562 @@
+//! Adopting old NixBox modules into an existing configuration.
+//!
+//! [`plan`] maps the main module and decides where each definition goes;
+//! [`verify`] evaluates the configuration before and after on scratch copies;
+//! [`apply`] writes the planned files in one step that rolls back on failure.
+//! None of them rebuilds.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use nixbox_config::{Config, Target};
+use nixbox_nix::config_migration::{
+	Build, BuiltPackage, BuiltValue, MigrationQuery, Module, PlannedEntry, entries, fetch_build,
+	fetch_schema,
+};
+use nixbox_nix::dendritic::FileChange;
+use nixbox_nix::settings::option_path_display;
+
+pub use nixbox_nix::config_migration::{Destination, Plan};
+use serde::Serialize;
+
+use crate::options::evaluated_target;
+use crate::state::PersistedState;
+
+/// The first evaluation of a configuration can be slow; later ones hit
+/// Nix's caches.
+const EVALUATION_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Why every entry point refuses while the experimental setting is off.
+const DISABLED: &str = "configuration migration is experimental; turn it on under Settings > Experimental or with `nb config set config-migration true`";
+
+/// Directory names never copied into a verification tree.
+const SKIPPED: [&str; 6] = [
+	".git",
+	".jj",
+	".direnv",
+	".devenv",
+	"node_modules",
+	"target",
+];
+
+fn legacy_pending(config: &Config, target: Target) -> bool {
+	[
+		config.legacy_managed_file_for(target),
+		config.legacy_settings_file_for(target),
+		config.legacy_flake_manifest_for(target),
+		config.profile_module_for(target),
+	]
+	.iter()
+	.any(|path| path.symlink_metadata().is_ok())
+		|| target == Target::HomeManager
+			&& config.home_integration_file().symlink_metadata().is_ok()
+}
+
+pub(crate) fn ensure_adopted(config: &Config, target: Target) -> Result<()> {
+	ensure!(
+		!legacy_pending(config, target),
+		"finish configuration migration for {} before editing it",
+		target.label()
+	);
+	Ok(())
+}
+
+/// Maps the edited configuration and prepares any legacy-file adoption on a copy.
+pub async fn plan(config: &Config, target: Target, evaluate: bool) -> Result<Plan> {
+	ensure!(config.config_migration, DISABLED);
+	ensure!(
+		config.native_modules_dir.is_none(),
+		"the configuration uses a dendritic layout; use the dendritic migration command"
+	);
+	let root = std::path::absolute(config.config_root())?;
+	let main_file = std::path::absolute(config.main_file_for(target))?;
+	let relative = within_root(&main_file, &root)?;
+	let home = target == Target::HomeManager;
+	let mut changes = Vec::new();
+	let mut scratch = None;
+	if legacy_pending(config, target) {
+		let staged = tempfile::Builder::new().prefix("nixbox-adopt-").tempdir()?;
+		let copy = staged.path();
+		copy_tree(&root, copy)?;
+		let staged_main = |scope| -> Result<PathBuf> {
+			let source = std::path::absolute(config.main_file_for(scope))?;
+			match within_root(&source, &root) {
+				Ok(relative) => {
+					let path = copy.join(relative);
+					for ancestor in path.ancestors().take_while(|p| *p != copy) {
+						ensure!(
+							!ancestor.is_symlink(),
+							"migration cannot edit symlink {}",
+							source.display()
+						);
+					}
+					Ok(path)
+				}
+				Err(error) if source.exists() => Err(error),
+				Err(_) => Ok(copy.join(match scope {
+					Target::HomeManager => "home.nix",
+					Target::NixosSystem => "configuration.nix",
+				})),
+			}
+		};
+		let before = nix_sources(copy)?;
+		crate::legacy::fold_scope(
+			copy,
+			&staged_main(Target::HomeManager)?,
+			&staged_main(Target::NixosSystem)?,
+			target,
+		)?;
+		let mut after = nix_sources(copy)?;
+		for (path, original) in before {
+			if let Some(updated) = after.remove(&path) {
+				if updated != original {
+					changes.push(FileChange {
+						path: root.join(path),
+						before: Some(original),
+						after: Some(updated),
+					});
+				}
+			} else {
+				changes.push(FileChange {
+					path: root.join(path),
+					before: Some(original),
+					after: None,
+				});
+			}
+		}
+		ensure!(
+			after.is_empty(),
+			"the migration attempted to create additional Nix files"
+		);
+		changes.sort_by_key(|change| change.after.is_none());
+		scratch = Some(staged);
+	}
+	let preview_root = scratch
+		.as_ref()
+		.map_or(root.as_path(), tempfile::TempDir::path);
+	let preview_main = preview_root.join(relative);
+	let module = Module::read(&preview_main, home)?;
+	let packages = nixbox_nix::ManagedFile::new(&preview_main)
+		.scoped(home)
+		.load()?;
+	let settings = nixbox_nix::SettingsFile::new(&preview_main).load()?;
+	let schema = if evaluate {
+		let query = query(config, target, preview_root.to_path_buf()).await?;
+		Some(fetch_schema(&query, relative, module.paths(), EVALUATION_TIMEOUT).await?)
+	} else {
+		None
+	};
+	Ok(Plan {
+		main_file,
+		entries: entries(
+			&module,
+			schema.as_ref(),
+			&packages.packages,
+			&settings.values,
+		),
+		changes,
+	})
+}
+
+fn within_root<'a>(path: &'a Path, root: &Path) -> Result<&'a Path> {
+	let relative = path
+		.strip_prefix(root)
+		.with_context(|| format!("{} is outside the configuration root", path.display()))?;
+	ensure!(
+		relative
+			.components()
+			.all(|part| matches!(part, std::path::Component::Normal(_))),
+		"invalid migration path {}",
+		path.display()
+	);
+	Ok(relative)
+}
+
+fn nix_sources(root: &Path) -> Result<BTreeMap<PathBuf, String>> {
+	fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, String>) -> Result<()> {
+		for entry in fs::read_dir(dir)? {
+			let entry = entry?;
+			let kind = entry.file_type()?;
+			let path = entry.path();
+			if kind.is_dir() {
+				collect(root, &path, files)?;
+			} else if kind.is_file() && path.extension().is_some_and(|extension| extension == "nix")
+			{
+				files.insert(
+					within_root(&path, root)?.to_path_buf(),
+					fs::read_to_string(&path)?,
+				);
+			}
+		}
+		Ok(())
+	}
+	let mut files = BTreeMap::new();
+	collect(root, root, &mut files)?;
+	Ok(files)
+}
+
+async fn query(config: &Config, target: Target, root: PathBuf) -> Result<MigrationQuery> {
+	let (source, host, user) = evaluated_target(config, target).await?;
+	Ok(MigrationQuery {
+		root,
+		source,
+		host,
+		user,
+	})
+}
+
+/// How the migrated configuration compares with the current one.
+#[derive(Debug, Clone, Serialize)]
+pub struct Verification {
+	pub before: Build,
+	pub after: Build,
+}
+
+impl Verification {
+	/// Both trees build the same derivation.
+	#[must_use]
+	pub fn identical(&self) -> bool {
+		self.before.drv == self.after.drv
+	}
+
+	/// Packages installed before and not after, compared by store path.
+	#[must_use]
+	pub fn missing(&self) -> Vec<String> {
+		difference(&self.before.packages, &self.after.packages)
+	}
+
+	/// Packages installed after and not before, compared by store path.
+	#[must_use]
+	pub fn added(&self) -> Vec<String> {
+		difference(&self.after.packages, &self.before.packages)
+	}
+
+	/// Paths whose evaluated value differs between the two trees.
+	#[must_use]
+	pub fn changed(&self) -> Vec<String> {
+		self.compared()
+			.filter(|(before, after)| {
+				before.value.comparable() && after.value.comparable() && before.value != after.value
+			})
+			.map(|(before, _)| option_path_display(&before.path))
+			.collect()
+	}
+
+	/// Paths that hold functions or failed to evaluate, so their values could
+	/// not be compared.
+	#[must_use]
+	pub fn unverifiable(&self) -> Vec<String> {
+		self.compared()
+			.filter(|(before, after)| !before.value.comparable() || !after.value.comparable())
+			.map(|(before, _)| option_path_display(&before.path))
+			.collect()
+	}
+
+	fn compared(&self) -> impl Iterator<Item = (&BuiltValue, &BuiltValue)> {
+		self.before.values.iter().filter_map(|before| {
+			self.after
+				.values
+				.iter()
+				.find(|after| after.path == before.path)
+				.map(|after| (before, after))
+		})
+	}
+}
+
+/// Names of the packages in `left` whose store path `right` lacks.
+fn difference(left: &[BuiltPackage], right: &[BuiltPackage]) -> Vec<String> {
+	let keys: BTreeSet<String> = right.iter().map(BuiltPackage::key).collect();
+	let mut out: Vec<String> = left
+		.iter()
+		.filter(|package| !keys.contains(&package.key()))
+		.map(|package| package.name.clone())
+		.collect();
+	out.sort();
+	out.dedup();
+	out
+}
+
+/// Evaluates the configuration as it is and as `plan` would leave it, each in
+/// a scratch copy of the configuration root, so untracked files and the
+/// working tree's state are the same on both sides.
+pub async fn verify(config: &Config, target: Target, plan: &Plan) -> Result<Verification> {
+	let root = config.config_root().canonicalize()?;
+	let scratch = tempfile::Builder::new()
+		.prefix("nixbox-migrate-")
+		.tempdir()?;
+	let before = scratch.path().join("before");
+	let after = scratch.path().join("after");
+	copy_tree(&root, &before)?;
+	copy_tree(&before, &after)?;
+	let changes = plan
+		.changes
+		.iter()
+		.map(|change| {
+			let requested_path = std::path::absolute(&change.path)?;
+			let requested_root = std::path::absolute(config.config_root())?;
+			let relative = requested_path
+				.strip_prefix(&requested_root)
+				.with_context(|| {
+					format!(
+						"{} is outside the configuration root",
+						change.path.display()
+					)
+				})?;
+			ensure!(
+				relative
+					.components()
+					.all(|part| matches!(part, std::path::Component::Normal(_))),
+				"invalid migration path {}",
+				change.path.display()
+			);
+			Ok(FileChange {
+				path: after.join(relative),
+				before: change.before.clone(),
+				after: change.after.clone(),
+			})
+		})
+		.collect::<Result<Vec<_>>>()?;
+	FileChange::apply_all(&changes)?;
+	let before_query = query(config, target, before).await?;
+	let after_query = query(config, target, after).await?;
+	let paths = plan.checked_paths();
+	let (before, after) = tokio::join!(
+		fetch_build(&before_query, &paths, EVALUATION_TIMEOUT),
+		fetch_build(&after_query, &paths, EVALUATION_TIMEOUT)
+	);
+	let before = before.context("evaluating the current configuration")?;
+	let after = after.context("evaluating the migrated configuration")?;
+	Ok(Verification { before, after })
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+	fs::create_dir_all(to)?;
+	for entry in fs::read_dir(from)? {
+		let entry = entry?;
+		let name = entry.file_name();
+		if SKIPPED.iter().any(|skipped| name == *skipped) {
+			continue;
+		}
+		let source = entry.path();
+		let destination = to.join(&name);
+		let kind = entry.file_type()?;
+		if kind.is_symlink() {
+			std::os::unix::fs::symlink(fs::read_link(&source)?, &destination)?;
+		} else if kind.is_dir() {
+			copy_tree(&source, &destination)?;
+		} else {
+			fs::copy(&source, &destination)?;
+		}
+	}
+	Ok(())
+}
+
+/// Writes `plan`. Every file is checked against the preview first; a failed
+/// write restores the files already written.
+pub fn apply(config: &Config, plan: &Plan) -> Result<()> {
+	ensure!(config.config_migration, DISABLED);
+	if let Some(saved) = PersistedState::load() {
+		ensure!(
+			saved.pending_queue.is_empty() && saved.in_progress.is_none(),
+			"finish or discard saved work before migrating the configuration"
+		);
+	}
+	if plan.changes.is_empty() {
+		bail!("nothing to migrate");
+	}
+	let _guard = crate::vcs::AppliedJournal::acquire(config)?;
+	FileChange::apply_all(&plan.changes)?;
+	for change in plan.changes.iter().filter(|change| change.after.is_some()) {
+		crate::engine::git_track(&change.path, &mut crate::SilentReporter);
+	}
+	Ok(())
+}
+
+impl Verification {
+	/// Why the migration must not be written, or `None` when the evaluations
+	/// agree on every package and every compared value.
+	#[must_use]
+	pub fn refusal(&self) -> Option<String> {
+		let missing = self.missing();
+		let added = self.added();
+		let changed = self.changed();
+		if !missing.is_empty() || !added.is_empty() {
+			Some("the migrated configuration installs different packages".into())
+		} else if !changed.is_empty() {
+			Some(format!(
+				"the migrated configuration evaluates differently at {}",
+				changed.join(", ")
+			))
+		} else if !self.identical() {
+			Some("the migrated configuration builds a different derivation".into())
+		} else {
+			None
+		}
+	}
+}
+
+/// The plan as a tree of attribute paths, the files it writes, and the
+/// verification result, one line per element. Shared by every front-end.
+#[must_use]
+pub fn render(plan: &Plan, verification: Option<&Verification>) -> Vec<String> {
+	let mut root = Node::default();
+	for entry in &plan.entries {
+		root.insert(&entry.segments, entry);
+	}
+	let mut out = vec![plan.main_file.display().to_string()];
+	root.print("", &mut out);
+	out.push(String::new());
+	if !plan.changes.is_empty() {
+		out.push(String::new());
+		out.push("Files:".into());
+		for change in &plan.changes {
+			let action = match (&change.before, &change.after) {
+				(_, None) => "Remove",
+				(None, Some(_)) => "Create",
+				(Some(_), Some(_)) => "Update",
+			};
+			out.push(format!("  {action} {}", change.path.display()));
+		}
+	}
+	if let Some(verification) = verification {
+		out.push(String::new());
+		out.push("Verification:".into());
+		let missing = verification.missing();
+		let added = verification.added();
+		let changed = verification.changed();
+		if verification.identical() {
+			out.push("  The migrated configuration builds the identical derivation.".into());
+		} else {
+			out.push("  The migrated configuration builds a different derivation.".into());
+		}
+		out.extend(
+			missing
+				.iter()
+				.map(|name| format!("  Missing after migration: {name}")),
+		);
+		out.extend(
+			added
+				.iter()
+				.map(|name| format!("  Added by migration: {name}")),
+		);
+		out.extend(
+			changed
+				.iter()
+				.map(|path| format!("  Evaluates differently: {path}")),
+		);
+		out.extend(verification.unverifiable().iter().map(|path| {
+			format!("  Not comparable (holds a function or failed to evaluate): {path}")
+		}));
+	}
+	out
+}
+
+#[derive(Default)]
+struct Node<'a> {
+	children: BTreeMap<&'a str, Node<'a>>,
+	entries: Vec<&'a PlannedEntry>,
+}
+
+impl<'a> Node<'a> {
+	fn insert(&mut self, segments: &'a [String], entry: &'a PlannedEntry) {
+		let Some((first, rest)) = segments.split_first() else {
+			self.entries.push(entry);
+			return;
+		};
+		self.children.entry(first).or_default().insert(rest, entry);
+	}
+
+	fn print(&self, prefix: &str, out: &mut Vec<String>) {
+		for (index, (name, child)) in self.children.iter().enumerate() {
+			let last = index + 1 == self.children.len();
+			let (branch, indent) = if last {
+				("└── ", "    ")
+			} else {
+				("├── ", "│   ")
+			};
+			let nested = format!("{prefix}{indent}");
+			match child.entries.as_slice() {
+				[entry] if child.children.is_empty() => {
+					out.push(format!("{prefix}{branch}{name}  {}", describe(entry)));
+				}
+				entries => {
+					out.push(format!("{prefix}{branch}{name}"));
+					for entry in entries {
+						out.push(format!("{nested}· {}", describe(entry)));
+					}
+				}
+			}
+			child.print(&nested, out);
+		}
+	}
+}
+
+fn describe(entry: &PlannedEntry) -> String {
+	let detail = entry.detail.as_deref().unwrap_or_default();
+	match entry.destination {
+		Destination::Settings => "[editable setting]".into(),
+		Destination::Packages => format!("[editable package] {detail}"),
+		Destination::Main => "[main file]".into(),
+		Destination::Custom => {
+			let reason = entry.reason.as_deref().unwrap_or("kept verbatim");
+			if detail.is_empty() {
+				format!("[preserved] {reason}")
+			} else {
+				format!("[preserved] {detail}: {reason}")
+			}
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn preview_adopts_legacy_packages_in_place_and_refuses_a_stale_write() {
+		let dir = crate::tests::temp_dir("migration-preview");
+		let mut config = dir.config();
+		config.config_migration = true;
+		let target = Target::NixosSystem;
+		let path = config.main_file_for(target);
+		let legacy = config.legacy_managed_file_for(target);
+		let original = "{ pkgs, ... }:\n{\n\timports = [ ./nixbox-system-packages.nix ];\n\t# This stays where it is.\n\tservices.openssh.enable = true;\n}\n";
+		fs::write(&path, original).unwrap();
+		let mut manifest = nixbox_nix::Manifest::default();
+		manifest.add("hello");
+		nixbox_nix::ManagedFile::new(&legacy)
+			.write_nixos(&manifest)
+			.unwrap();
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let preview = runtime.block_on(plan(&config, target, false)).unwrap();
+		assert_eq!(fs::read_to_string(&path).unwrap(), original);
+		assert!(legacy.exists());
+		assert_eq!(preview.changes.len(), 2);
+		assert!(preview.changes.iter().all(|change| change.before.is_some()));
+		let edited = format!("# Hand edit\n{original}");
+		fs::write(&path, &edited).unwrap();
+		assert!(apply(&config, &preview).is_err());
+		assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+		assert!(legacy.exists());
+		let refreshed = runtime.block_on(plan(&config, target, false)).unwrap();
+		apply(&config, &refreshed).unwrap();
+		assert!(!legacy.exists());
+		let result = fs::read_to_string(&path).unwrap();
+		assert!(result.starts_with("# Hand edit\n"));
+		assert!(result.contains("# This stays where it is."));
+		assert!(result.contains("pkgs.hello"));
+		assert!(
+			runtime
+				.block_on(plan(&config, target, false))
+				.unwrap()
+				.changes
+				.is_empty()
+		);
+	}
+}

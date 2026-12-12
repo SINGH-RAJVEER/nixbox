@@ -109,6 +109,7 @@ pub async fn execute_with(
 	if plan.ops.is_empty() {
 		// `nb apply` rewrites the managed file even with nothing queued,
 		// so a hand-edited or deleted file is restored before the rebuild.
+		engine.reload()?;
 		let managed = engine.write_manifest(plan.scope)?;
 		reporter.info(format!("Wrote {}.", managed.path().display()));
 	}

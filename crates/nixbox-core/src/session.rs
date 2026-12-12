@@ -344,6 +344,9 @@ impl Session {
 						"The configuration identity changed; select its target first.".into(),
 					);
 				}
+				self.engine
+					.reload()
+					.map_err(|error| format!("Could not read the configuration: {error:#}"))?;
 				if !self.engine.manifest_for_mut(scope).remove(&package) {
 					return Err(format!(
 						"{package} is not in the {} manifest.",
@@ -388,6 +391,13 @@ impl Session {
 			.partition(|held| held.scope == scope);
 		self.held_back = kept;
 		if restored.is_empty() {
+			return;
+		}
+		if let Err(error) = self.engine.reload() {
+			self.log.push(format!(
+				"Could not read the configuration to restore packages: {error:#}"
+			));
+			self.held_back.extend(restored);
 			return;
 		}
 		for held in &restored {
@@ -609,6 +619,30 @@ impl Session {
 	/// changes that are already on disk.
 	pub fn start_rebuild(&mut self, scope: Target, label: String) {
 		self.start_activation(scope, label, crate::Activation::Configuration);
+	}
+
+	/// Writes a previewed configuration migration for `scope`, re-reads the
+	/// files it changed, and rebuilds `scope`. Refused while anything is
+	/// queued or building, so the migration never races a write. Returns the
+	/// rebuild's label.
+	pub fn apply_config_migration(
+		&mut self,
+		scope: Target,
+		plan: &crate::config_migration::Plan,
+	) -> anyhow::Result<String> {
+		anyhow::ensure!(
+			self.queue.is_empty() && !self.is_building(),
+			"finish queued and running work before migrating the configuration"
+		);
+		anyhow::ensure!(
+			self.context_available(),
+			"the configuration changed since it was opened; reopen it before migrating"
+		);
+		crate::config_migration::apply(&self.engine.config, plan)?;
+		self.engine.reload()?;
+		let label = format!("Migrate configuration [{}]", scope.tag());
+		self.start_rebuild(scope, label.clone());
+		Ok(label)
 	}
 
 	/// Updates every flake input and switches the whole system onto them.
@@ -1069,12 +1103,20 @@ mod tests {
 	#[test]
 	fn a_failed_setup_does_not_turn_a_package_batch_into_a_system_switch() {
 		let dir = temp_dir("session-package-only");
-		let mut session = session(dir.config());
-		session.engine.nixos_manifest.mode = nixbox_nix::PackageMode::Profile;
-		session.queue.push_back(install("fd", Target::NixosSystem));
+		let config = dir.config();
+		std::fs::write(
+			config.main_file_for(Target::HomeManager),
+			"{ pkgs, ... }:\n{\n\tnixbox.packages = [ ];\n}\n",
+		)
+		.unwrap();
+		// The Home Manager profile can accept packages, but setup cannot wire
+		// its PATH into the missing NixOS configuration.
+		let mut session = session(config);
+		session.engine.home_manifest.mode = nixbox_nix::PackageMode::Profile;
+		session.queue.push_back(install("fd", Target::HomeManager));
 		session.queue.push_back(Op::SetupProfile {
-			scope: Target::NixosSystem,
-			home_inside_nixos: false,
+			scope: Target::HomeManager,
+			home_inside_nixos: true,
 		});
 		assert!(session.drain().is_some());
 		assert_eq!(
@@ -1144,11 +1186,15 @@ mod tests {
 		use nixbox_nix::nix_log::NixLog;
 
 		let dir = temp_dir("session-hold-back");
-		let mut session = session(dir.config());
-		session
-			.engine
-			.manifest_for_mut(Target::NixosSystem)
-			.add("discord");
+		let config = dir.config();
+		let path = config.main_file_for(Target::NixosSystem);
+		std::fs::write(
+			&path,
+			"{ pkgs, ... }:\n{\n\tenvironment.systemPackages = [ pkgs.discord ];\n}\n",
+		)
+		.unwrap();
+		let mut session = session(config);
+		session.engine.reload().unwrap();
 		let _cancel = session.fake_build(Target::NixosSystem, "apply 1");
 		session.on_build_event(BuildEvent::Nix(NixLog::Message {
 			level: 0,
@@ -1167,7 +1213,15 @@ mod tests {
 		assert!(!session.engine.is_tracked("discord", Target::NixosSystem));
 		assert_eq!(session.held_back.len(), 1);
 
+		let source = std::fs::read_to_string(&path).unwrap();
+		let manually_edited = source.replace(
+			"environment.systemPackages = [",
+			"environment.systemPackages = [ pkgs.ripgrep",
+		);
+		assert_ne!(source, manually_edited);
+		std::fs::write(&path, manually_edited).unwrap();
 		session.on_build_event(BuildEvent::Finished(Ok(())));
+		assert!(session.engine.is_tracked("ripgrep", Target::NixosSystem));
 		assert!(session.engine.is_tracked("discord", Target::NixosSystem));
 		assert!(session.held_back.is_empty());
 		let written =
@@ -1283,6 +1337,11 @@ mod tests {
 		let dir = temp_dir("session-quick");
 		let mut config = dir.config();
 		config.quick_install = true;
+		std::fs::write(
+			config.main_file_for(Target::NixosSystem),
+			"{ pkgs, ... }: {\n}\n",
+		)
+		.unwrap();
 		let mut session = session(config);
 		session.queue.push_back(install("fd", Target::NixosSystem));
 
@@ -1301,6 +1360,11 @@ mod tests {
 		let dir = temp_dir("session-quick-mixed");
 		let mut config = dir.config();
 		config.quick_install = true;
+		std::fs::write(
+			config.main_file_for(Target::NixosSystem),
+			"{ pkgs, ... }: {\n}\n",
+		)
+		.unwrap();
 		let mut session = session(config);
 		session.queue.push_back(install("fd", Target::NixosSystem));
 		session.queue.push_back(Op::Migrate {

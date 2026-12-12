@@ -243,6 +243,18 @@ pub async fn inspect_group(
 	settings_file: &str,
 	limit: Duration,
 ) -> Result<Vec<EditableOption>> {
+	let file = crate::SettingsFile::new(configuration.root.join(settings_file));
+	inspect_group_in(configuration, paths, settings_file, &file, limit).await
+}
+
+/// Inspect the selected classed or conventional settings source.
+pub async fn inspect_group_in(
+	configuration: &NixosConfiguration,
+	paths: &[OptionPath],
+	settings_file: &str,
+	file: &crate::SettingsFile,
+	limit: Duration,
+) -> Result<Vec<EditableOption>> {
 	let group: RawGroup = evaluate(
 		serde_json::json!({
 			"root": configuration.root,
@@ -253,7 +265,9 @@ pub async fn inspect_group(
 		limit,
 	)
 	.await?;
-	Ok(group.into_options(settings_file))
+	let mut options = group.into_options(settings_file);
+	file.lock_unrecognised(options.iter_mut().map(|option| &mut option.entry));
+	Ok(options)
 }
 
 /// Lists output names without forcing their configurations to evaluate.

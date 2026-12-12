@@ -17,7 +17,9 @@ use crate::wiring::attr_name;
 const MARKER: &str = "# nixbox:layout dendritic";
 mod migration;
 pub use migration::SourceEdit;
+mod editable;
 mod managed_migration;
+pub use editable::EditableModule;
 pub use managed_migration::FileChange;
 
 #[derive(Debug, Clone)]

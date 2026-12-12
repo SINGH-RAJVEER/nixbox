@@ -25,8 +25,8 @@ nixbox
 At startup NixBox performs the following work:
 
 1. Loads `~/.config/nixbox/settings.json`, or creates default settings in memory if the file does not exist.
-2. Loads the Home Manager and NixOS generated package modules if they exist.
-3. Scans the configured Home Manager and NixOS entry files for package declarations outside NixBox's generated files.
+2. Moves packages and options from the generated modules of earlier releases into the entry files, if any are left.
+3. Reads the packages in the Home Manager and NixOS entry files' package lists, and scans the files for package declarations elsewhere.
 4. Restores queued operations or an interrupted rebuild from `~/.config/nixbox/state.json`.
 5. Loads the cached package catalog or starts a catalog build for the nixpkgs revision in the configuration's `flake.lock`.
 
@@ -54,7 +54,7 @@ The Installed tab combines packages from four sources: NixBox's Home Manager man
 
 Press `Delete` in Vim Normal mode on a NixBox-managed package to queue removal. `d` belongs to the filter editor, where `dd` clears the filter. NixBox will not remove an external package directly. Press `m` to migrate one external package or `M` to queue every migratable external package. Press `o` to migrate the selected external package to the other target instead: a font declared in `home.packages` moves into NixBox's NixOS manifest, and a package from `environment.systemPackages` moves into its Home Manager manifest. The footer names the destination while a migratable external package is selected. Declarations in same-line lists and complex expressions remain visible but cannot be migrated automatically.
 
-Between the managed and external packages, a Flakes section lists every flake package and module in the configuration. That covers outputs NixBox wired into `nixbox-home-packages.nix` or `nixbox-system-packages.nix`, and flake packages you declared yourself, such as `inputs.zen-browser.packages.${pkgs.stdenv.hostPlatform.system}.default` in `home.packages`. Each row shows `input#package` (or `input.<module path>` for a module), the scope, and the `github:` repository the input points at. Rows you declared yourself also name the list they sit in. A package that NixBox manages and you also declare yourself appears once. Existing separate flake-output files are merged into the package files automatically on startup, with their imports updated and the obsolete files removed. See [upgrading existing configurations](MANAGED_FILES.md#upgrading-existing-configurations).
+Between the managed and external packages, a Flakes section lists every flake package and module in the configuration. That covers outputs NixBox wired into your entry files, and flake packages you declared yourself, such as `inputs.zen-browser.packages.${pkgs.stdenv.hostPlatform.system}.default` in `home.packages`. Each row shows `input#package` (or `input.<module path>` for a module), the scope, and the `github:` repository the input points at. Rows you declared yourself also name the list they sit in. A package that NixBox manages and you also declare yourself appears once. Existing separate flake-output files are merged into the package files automatically on startup, with their imports updated and the obsolete files removed. See [upgrading existing configurations](MANAGED_FILES.md#upgrading-existing-configurations).
 
 Press `m` on a hand-declared flake package to move it into NixBox's generated flake module. `M` includes eligible flake packages in its migrate-all queue. The GUI shows a Migrate button on eligible rows. The existing root flake input remains in place. Migration requires a dedicated line in `home.packages` or `environment.systemPackages`, a dynamic `pkgs.system` or `pkgs.stdenv.hostPlatform.system` selector, and a `github:` input that NixBox can identify. Other package options, literal-system selectors, inline declarations, non-GitHub inputs, and hand-declared module imports need manual changes. Press `Delete` in Vim Normal mode on a flake row to remove it. NixBox deletes the line from whichever file declares it, NixBox's flake module or your own entry file, and then removes the flake's input from `flake.nix` only if nothing references it any more. Removing `llm-agents#chatgpt` while `llm-agents#claude-code` is still listed keeps the `llm-agents` input, and removing the last one drops it.
 
@@ -163,6 +163,8 @@ The settings UI changes these values:
 - `Target` selects Home Manager or NixOS for new installs.
 - `Channel` selects `nixpkgs-26.05` or `nixpkgs-unstable` for live-search fallback.
 - `Usage data` shows the optional collection disclosure, saved choice, effective status, recipient, and an offline example. It defaults to Off. On explicitly consents to sending the disclosed counts to `https://telemetry.rajveer.tech/v1/telemetry`; development builds continue to suppress delivery. During a repository operation, Ctrl-S opens this privacy page directly so collection can still be disabled.
+- In Experimental, enable **Configuration migration**, open **Preview configuration migration**, and review the tree. Choose **Verify preview**, then **Migrate and rebuild** for the selected install target.
+- `Shortcuts` opens a read-only list of the terminal key bindings, grouped by tab and limited to the current input mode. `Up` and `Down` scroll it; `Esc` returns to the settings menu.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.
 
@@ -190,4 +192,4 @@ Git commits in an ancestor repository are limited to the configuration scope; un
 
 `Ctrl-C` requests a clean TUI exit, except while a repository operation is busy. `Esc` exits when it is not first consumed to leave an input, settings, or repository submode. NixBox aborts package-search, flake-search, flake-detail, and catalog tasks during a normal exit.
 
-Queue state is written before rebuilds and after queue changes. If the process exits while a rebuild is active, the next launch repeats the rebuild because the generated files already contain the requested change. If the previous rebuild failed, its error remains in the status line until a later successful build clears it.
+Queue state is written before rebuilds and after queue changes. If the process exits while a rebuild is active, the next launch repeats the rebuild because the entry files already contain the requested change. If the previous rebuild failed, its error remains in the status line until a later successful build clears it.

@@ -16,7 +16,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 16] = [
 	"channel",
 	"target",
 	"theme",
@@ -25,6 +25,7 @@ const KEYS: [&str; 15] = [
 	"close-button",
 	"dendritic-detection",
 	"quick-install",
+	"config-migration",
 	"telemetry-enabled",
 	"config-dir",
 	"home-manager-main-file",
@@ -36,14 +37,29 @@ const KEYS: [&str; 15] = [
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
+	/// Preview or apply adoption of legacy modules into the existing configuration.
+	Migrate {
+		/// Show the plan without writing anything.
+		#[arg(long)]
+		dry_run: bool,
+		/// Verify and write the planned files.
+		#[arg(long)]
+		yes: bool,
+		/// Skip evaluating option types during preview.
+		#[arg(long)]
+		no_eval: bool,
+		/// Compare evaluations on scratch copies during preview too.
+		#[arg(long)]
+		verify: bool,
+	},
 	/// Preview or apply conversion of owned modules into native flake-parts files.
 	MigrateDendritic {
 		#[arg(long)]
 		dry_run: bool,
 		#[arg(long)]
 		yes: bool,
-		/// Also move existing root-level flake-parts files into the tree.
-		#[arg(long)]
+		/// Compatibility alias for adopting root-level files in place.
+		#[arg(long, hide = true)]
 		relocate: bool,
 	},
 	/// Inspect detected targets, diagnostics, and managed-file placement without writing.
@@ -66,8 +82,25 @@ pub enum Action {
 	},
 }
 
-pub fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
+pub async fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 	match action {
+		Action::Migrate {
+			dry_run,
+			yes,
+			no_eval,
+			verify,
+		} => {
+			crate::commands::config_migrate::run(
+				&crate::commands::config_migrate::Options {
+					dry_run: *dry_run,
+					yes: *yes,
+					no_eval: *no_eval,
+					verify: *verify,
+				},
+				global,
+			)
+			.await
+		}
 		Action::MigrateDendritic {
 			dry_run,
 			yes,
@@ -147,6 +180,7 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"close-button": config.close_button,
 				"dendritic-detection": config.dendritic_detection,
 				"quick-install": config.quick_install,
+				"config-migration": config.config_migration,
 				"telemetry-enabled": config.telemetry.enabled,
 				"config-dir": config.config_dir,
 				"home-manager-main-file": config.home_manager_main_file,
@@ -226,6 +260,13 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 				_ => bail!("quick-install must be true or false"),
 			};
 		}
+		"config-migration" => {
+			config.config_migration = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("config-migration must be true or false"),
+			};
+		}
 		"config-dir" => {
 			config.config_dir = parse_path(value);
 			config.nixos_host = None;
@@ -268,6 +309,7 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"close-button" => config.close_button.to_string(),
 		"dendritic-detection" => config.dendritic_detection.to_string(),
 		"quick-install" => config.quick_install.to_string(),
+		"config-migration" => config.config_migration.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
 		"config-dir" => path_value(config.config_dir.as_ref()),
 		"home-manager-main-file" => path_value(config.home_manager_main_file.as_ref()),
@@ -316,10 +358,39 @@ fn inspect(global: &GlobalArgs) -> Result<ExitCode> {
 	} else {
 		None
 	};
-	let files: Vec<_> = selected.as_ref().map(|config| [nixbox_config::Target::NixosSystem, nixbox_config::Target::HomeManager].into_iter().map(|target| {
-		let path = config.managed_file_for(target);
-		json!({ "target": target_name(target), "path": path, "exists": path.exists(), "placement": if path.parent() == Some(root.as_path()) { "root import" } else { "import-tree" }, "available": match target { nixbox_config::Target::NixosSystem => config.home_configuration.is_none(), nixbox_config::Target::HomeManager => config.home_configuration.is_some() || config.native_modules_dir.is_none() || config.home_user.is_some() } })
-	}).collect()).unwrap_or_default();
+	let mut files = Vec::new();
+	if let Some(config) = &selected {
+		for target in [Target::NixosSystem, Target::HomeManager] {
+			let selected = match target {
+				Target::NixosSystem => config.home_configuration.is_none(),
+				Target::HomeManager => {
+					config.home_configuration.is_some()
+						|| config.native_modules_dir.is_none()
+						|| config.home_user.is_some()
+				}
+			};
+			match nixbox_core::configurations::package_file(config, target) {
+				Ok(file) => {
+					let path = file.path();
+					let placement = if config.native_modules_dir.is_none() {
+						"main file"
+					} else if file.is_inline() {
+						"classed module"
+					} else {
+						"legacy module"
+					};
+					files.push(json!({
+						"target": target_name(target),
+						"path": path,
+						"exists": path.exists(),
+						"placement": placement,
+						"available": selected && path.is_file(),
+					}));
+				}
+				Err(error) => diagnostics.push(error.to_string()),
+			}
+		}
+	}
 	let report = json!({ "layout": layout, "root": root, "discovery": discovered, "selected": selected.as_ref().map(Config::identity), "managed_files": files, "diagnostics": diagnostics, "writes": false });
 	if global.json {
 		println!("{}", serde_json::to_string_pretty(&report)?);
