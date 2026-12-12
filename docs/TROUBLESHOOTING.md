@@ -204,7 +204,7 @@ Complex expressions remain unsupported even when moved to a dedicated line. Keep
 
 ## A rebuild failed but files still changed
 
-This is expected under the current operation model. NixBox writes manifests and source migrations before starting the rebuild and does not roll them back. Inspect the configuration repository diff, correct the Nix error, and rebuild again. If the change should be abandoned, restore the relevant files through version control rather than editing only the generated marker block.
+This is expected under the current operation model. NixBox writes manifests and source migrations before starting the rebuild and does not roll them back. Inspect the configuration repository diff, correct the Nix error, and rebuild again. For unfree, insecure, broken, and unsupported packages, and for a managed package that fails to build, see [Rebuild failure recovery](REBUILD_FAILURES.md). If the change should be abandoned, restore the relevant files through version control rather than editing only the generated marker block.
 
 ## A cancelled or crashed operation returns after restart
 
