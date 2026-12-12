@@ -80,10 +80,7 @@ async fn setup(apply: &ApplyOpts, global: &GlobalArgs) -> Result<ExitCode> {
 		path.display()
 	)];
 	if home_inside_nixos {
-		summary.push(format!(
-			"put the profile on PATH for every shell through {}",
-			engine.config.home_integration_file().display()
-		));
+		summary.push("put the profile on PATH for every shell through the NixOS configuration".into());
 	}
 	summary.push(format!(
 		"rebuild {} once; later package changes only update the profile",

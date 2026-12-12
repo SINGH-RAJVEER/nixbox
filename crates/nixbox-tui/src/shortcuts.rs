@@ -40,7 +40,11 @@ const GROUPS: &[Group] = &[
 	(
 		"Vim editing",
 		&[
-			("i / a / I / A", "Insert before, after, start, end", Modes::Vim),
+			(
+				"i / a / I / A",
+				"Insert before, after, start, end",
+				Modes::Vim,
+			),
 			("/", "Insert, to search", Modes::Vim),
 			("esc", "Back to Normal mode", Modes::Vim),
 			("h / l / w / b / e", "Move cursor", Modes::Vim),

@@ -45,7 +45,7 @@ async fn handle_key_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: CtEven
 				app.settings_page,
 				SettingsPage::Telemetry | SettingsPage::TelemetryPreview
 			) {
-			handle_settings_select(app, key.code, key.modifiers);
+			handle_settings_select(app, tx, key.code, key.modifiers);
 			return Ok(());
 		}
 		if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -79,7 +79,7 @@ async fn handle_key_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: CtEven
 	}
 
 	if let Mode::SettingsSelect = app.mode {
-		handle_settings_select(app, key.code, key.modifiers);
+		handle_settings_select(app, tx, key.code, key.modifiers);
 		return Ok(());
 	}
 	if app.tab == Tab::Vcs {
@@ -248,10 +248,18 @@ fn active_input(app: &mut App) -> Option<&mut VimInput> {
 	}
 }
 
-fn handle_settings_select(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+fn handle_settings_select(
+	app: &mut App,
+	tx: &mpsc::Sender<AppEvent>,
+	code: KeyCode,
+	modifiers: KeyModifiers,
+) {
 	if matches!(code, KeyCode::Char('s')) && modifiers.contains(KeyModifiers::CONTROL) {
 		app.mode = Mode::Browsing;
 		app.status = "Settings closed.".into();
+		if app.settings_page == SettingsPage::Migration {
+			app.migration.reset();
+		}
 		return;
 	}
 
@@ -270,15 +278,26 @@ fn handle_settings_select(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
 			app.settings_cursor =
 				(app.settings_cursor + 1) % settings_option_count(app, app.settings_page);
 		}
-		KeyCode::Enter => select_setting(app),
+		KeyCode::Enter => select_setting(app, tx),
 		KeyCode::Esc => close_settings_page(app),
 		_ => {}
 	}
 }
 
+const CONFIG_MIGRATION_ROW: usize = 0;
+const OPEN_MIGRATION_ROW: usize = 1;
+
 fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 	match page {
-		SettingsPage::Main => 7,
+		SettingsPage::Main => 8,
+		SettingsPage::Experimental => {
+			if app.session.engine.config.config_migration {
+				2
+			} else {
+				1
+			}
+		}
+		SettingsPage::Migration => crate::migration::ACTIONS + app.migration.lines().len(),
 		SettingsPage::Configurations => app.configuration_choices.len().max(1),
 		SettingsPage::Shortcuts => {
 			crate::shortcuts::lines(app.session.engine.config.input_mode).len()
@@ -296,7 +315,7 @@ fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 	}
 }
 
-fn select_setting(app: &mut App) {
+fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	if app.settings_page == SettingsPage::Main {
 		app.settings_page = match app.settings_cursor {
 			0 => SettingsPage::InputMode,
@@ -305,6 +324,7 @@ fn select_setting(app: &mut App) {
 			3 => SettingsPage::Channel,
 			4 => SettingsPage::Telemetry,
 			5 => SettingsPage::Configurations,
+			6 => SettingsPage::Experimental,
 			_ => SettingsPage::Shortcuts,
 		};
 		app.settings_cursor = match app.settings_page {
@@ -328,13 +348,36 @@ fn select_setting(app: &mut App) {
 				.position(|choice| choice.selected(&app.session.engine.config))
 				.unwrap_or(0),
 			SettingsPage::Telemetry => usize::from(app.session.engine.config.telemetry.enabled),
-			SettingsPage::TelemetryPreview | SettingsPage::Shortcuts => 0,
+			SettingsPage::TelemetryPreview
+			| SettingsPage::Shortcuts
+			| SettingsPage::Experimental
+			| SettingsPage::Migration => 0,
 		};
 		app.status = if app.settings_page == SettingsPage::Shortcuts {
 			"Keyboard shortcuts for the current input mode. Esc returns.".into()
 		} else {
 			"↑/↓ select  ·  Enter confirm  ·  Esc back".into()
 		};
+		return;
+	}
+	// Experimental switches toggle in place, like the telemetry options.
+	if app.settings_page == SettingsPage::Experimental {
+		match app.settings_cursor {
+			CONFIG_MIGRATION_ROW => toggle_config_migration(app),
+			OPEN_MIGRATION_ROW if app.session.engine.config.config_migration => {
+				app.settings_page = SettingsPage::Migration;
+				app.settings_cursor = 0;
+				crate::migration::start_plan(app, tx);
+				app.status = "Planning the migration of the selected target. Esc returns.".into();
+			}
+			_ => {}
+		}
+		return;
+	}
+	if app.settings_page == SettingsPage::Migration {
+		if app.settings_cursor < crate::migration::ACTIONS {
+			crate::migration::select(app, app.settings_cursor, tx);
+		}
 		return;
 	}
 	// The shortcut reference is read-only; Enter does nothing there.
@@ -425,6 +468,8 @@ fn select_setting(app: &mut App) {
 		SettingsPage::Main
 		| SettingsPage::Telemetry
 		| SettingsPage::TelemetryPreview
+		| SettingsPage::Experimental
+		| SettingsPage::Migration
 		| SettingsPage::Shortcuts => {
 			unreachable!()
 		}
@@ -434,7 +479,27 @@ fn select_setting(app: &mut App) {
 	app.settings_cursor = settings_main_index(page);
 }
 
+fn toggle_config_migration(app: &mut App) {
+	let config = &mut app.session.engine.config;
+	let enabled = !config.config_migration;
+	config.config_migration = enabled;
+	app.status = match config.save() {
+		Ok(()) if enabled => "Configuration migration enabled.".into(),
+		Ok(()) => "Configuration migration disabled.".into(),
+		Err(error) => {
+			config.config_migration = !enabled;
+			format!("Saving settings failed: {error}")
+		}
+	};
+}
+
 fn close_settings_page(app: &mut App) {
+	if app.settings_page == SettingsPage::Migration {
+		app.migration.reset();
+		app.settings_page = SettingsPage::Experimental;
+		app.settings_cursor = OPEN_MIGRATION_ROW;
+		return;
+	}
 	if app.settings_page == SettingsPage::TelemetryPreview {
 		app.settings_page = SettingsPage::Telemetry;
 		app.settings_cursor = 2;
@@ -463,7 +528,8 @@ fn settings_main_index(page: SettingsPage) -> usize {
 		SettingsPage::Channel => 3,
 		SettingsPage::Telemetry | SettingsPage::TelemetryPreview => 4,
 		SettingsPage::Configurations => 5,
-		SettingsPage::Shortcuts => 6,
+		SettingsPage::Experimental | SettingsPage::Migration => 6,
+		SettingsPage::Shortcuts => 7,
 	}
 }
 
@@ -565,6 +631,9 @@ pub(crate) fn handle_app_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: A
 		}
 		AppEvent::OptionsLoaded { epoch, key, set } => on_options_loaded(app, epoch, key, set),
 		AppEvent::OptionsFailed { epoch, error } => on_options_failed(app, epoch, error),
+		AppEvent::Migration { epoch, finished } => {
+			crate::migration::on_finished(app, epoch, *finished)
+		}
 		AppEvent::Build(event) => {
 			let Some(ended) = app.session.on_build_event(event) else {
 				return;
@@ -986,14 +1055,13 @@ mod tests {
 			SettingsPage::Channel,
 		];
 
-		for (index, page) in pages
-			.into_iter()
-			.enumerate()
-			.chain([(6, SettingsPage::Shortcuts)])
-		{
+		for (index, page) in pages.into_iter().enumerate().chain([
+			(6, SettingsPage::Experimental),
+			(7, SettingsPage::Shortcuts),
+		]) {
 			app.settings_page = SettingsPage::Main;
 			app.settings_cursor = index;
-			select_setting(&mut app);
+			select_setting(&mut app, &tokio::sync::mpsc::channel(1).0);
 			assert_eq!(app.settings_page, page);
 
 			close_settings_page(&mut app);

@@ -57,6 +57,8 @@ The GUI uses [GPUI Kit](https://gpui-kit.com/) components for tabs, buttons, inp
 | Version control | Changed files and their full diff beside an editable commit message, local commits, explicit pushes, and optional GitHub repository creation. |
 | Settings | Grouped into sections separated by rules, each noting whether it is shared with the terminal UI and CLI or desktop-only. Nix configuration holds the configuration directory, host or output, install target, channel, and dendritic detection; Interface holds input mode and theme; Desktop window holds tab labels and the close button; then Privacy, Terminal applications, and Keyboard shortcuts, whose **Edit shortcuts** button opens the shortcut editor as a separate subpage. Lock notes appear only while a control is locked. Saved to `~/.config/nixbox/settings.json`. |
 
+In **Settings → Experimental**, enable **Configuration migration**, then select **Preview and verify**. The tree lists the definitions and files for the selected install target. **Migrate and rebuild** becomes available after verification passes.
+
 Zoom scales text and layout together, carries across theme changes, and resets when the GUI restarts.
 
 ## NixOS settings browser

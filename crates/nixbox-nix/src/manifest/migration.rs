@@ -55,8 +55,7 @@ pub fn migrate_flake_file(
 		[option, "nixbox.packages"].into_iter().any(|option| {
 			signature(&render_legacy_flakes(&incoming, option))
 				.ok()
-				.as_ref()
-				== Some(&old_signature)
+				.as_ref() == Some(&old_signature)
 		}),
 		"cannot automatically merge {}: it contains unrecognised edits or incomplete markers; originals were left in place",
 		legacy.display()
@@ -106,7 +105,7 @@ pub fn migrate_flake_file(
 		) {
 			continue;
 		}
-		let updated = replace_imports(&source, &file, legacy, packages)
+		let updated = replace_imports(&source, &file, legacy, Some(packages))
 			.with_context(|| format!("updating imports in {}", file.display()))?;
 		if updated != source {
 			changes.insert(file, (Some(source), updated));
@@ -249,6 +248,56 @@ fn signature(source: &str) -> Result<Vec<(Kind, String)>> {
 		.collect())
 }
 
+/// Drops every literal import of `modules` from the Nix files under
+/// `sources`, then deletes the modules. Every edit is checked before
+/// anything is written, and the files already changed are restored when a
+/// write fails. Returns the files whose imports changed.
+pub fn retire_modules(modules: &[&Path], sources: &[PathBuf]) -> Result<Vec<PathBuf>> {
+	let mut files = BTreeSet::new();
+	for source in sources {
+		collect_sources(source, &mut files)?;
+	}
+	let mut changes = BTreeMap::new();
+	for file in files {
+		if modules.contains(&file.as_path()) {
+			continue;
+		}
+		let source = fs::read_to_string(&file)?;
+		let mut updated = source.clone();
+		for module in modules {
+			let name = module
+				.file_name()
+				.and_then(|name| name.to_str())
+				.context("missing module filename")?;
+			if updated.contains(name) {
+				updated = replace_imports(&updated, &file, module, None)
+					.with_context(|| format!("updating imports in {}", file.display()))?;
+			}
+		}
+		if updated != source {
+			changes.insert(file, (source, updated));
+		}
+	}
+	let mut written = Vec::new();
+	let result = (|| -> Result<()> {
+		for (file, (original, updated)) in &changes {
+			atomic_write(file, updated)?;
+			written.push((file.clone(), original.clone()));
+		}
+		Ok(())
+	})();
+	if let Err(error) = result {
+		for (file, original) in written.into_iter().rev() {
+			let _ = atomic_write(&file, &original);
+		}
+		return Err(error);
+	}
+	for module in modules {
+		fs::remove_file(module).with_context(|| format!("removing {}", module.display()))?;
+	}
+	Ok(changes.into_keys().collect())
+}
+
 fn collect_sources(path: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
 	let metadata = match fs::symlink_metadata(path) {
 		Ok(metadata) => metadata,
@@ -305,7 +354,14 @@ fn literal_path(node: &SyntaxNode, directory: &Path) -> Option<PathBuf> {
 		.map(|path| resolved(&path))
 }
 
-fn replace_imports(source: &str, file: &Path, legacy: &Path, packages: &Path) -> Result<String> {
+/// Points literal imports of `legacy` at `packages`, or drops them when
+/// `packages` is `None`.
+fn replace_imports(
+	source: &str,
+	file: &Path,
+	legacy: &Path,
+	packages: Option<&Path>,
+) -> Result<String> {
 	let parsed = rnix::Root::parse(source);
 	ensure!(
 		parsed.errors().is_empty(),
@@ -313,7 +369,7 @@ fn replace_imports(source: &str, file: &Path, legacy: &Path, packages: &Path) ->
 	);
 	let directory = file.parent().context("missing source directory")?;
 	let old = resolved(legacy);
-	let new = resolved(packages);
+	let new = packages.map(resolved);
 	let name = legacy
 		.file_name()
 		.and_then(|name| name.to_str())
@@ -359,9 +415,13 @@ fn replace_imports(source: &str, file: &Path, legacy: &Path, packages: &Path) ->
 			.ancestors()
 			.find(|node| node.kind() == Kind::NODE_ATTRPATH_VALUE)
 			.unwrap_or(parent.clone());
+		let Some(packages) = packages else {
+			replacements.push((node.text_range(), String::new()));
+			continue;
+		};
 		let has_new = group
 			.descendants()
-			.any(|other| literal_path(&other, directory).as_ref() == Some(&new));
+			.any(|other| literal_path(&other, directory) == new);
 		let replacement = if has_new || !used.insert(group.text_range().start()) {
 			String::new()
 		} else {
@@ -376,10 +436,24 @@ fn replace_imports(source: &str, file: &Path, legacy: &Path, packages: &Path) ->
 	}
 	let mut updated = source.to_string();
 	for (range, replacement) in replacements.into_iter().rev() {
-		updated.replace_range(
-			usize::from(range.start())..usize::from(range.end()),
-			&replacement,
-		);
+		let mut start = usize::from(range.start());
+		let mut end = usize::from(range.end());
+		if replacement.is_empty() {
+			// Take the line with it when the import had one to itself.
+			let line_start = updated[..start].rfind('\n').map_or(0, |at| at + 1);
+			let line_end = updated[end..]
+				.find('\n')
+				.map_or(updated.len(), |at| end + at);
+			if updated[line_start..start].trim().is_empty()
+				&& updated[end..line_end].trim().is_empty()
+			{
+				start = line_start;
+				end = (line_end + 1).min(updated.len());
+			} else if updated[end..].starts_with(' ') {
+				end += 1;
+			}
+		}
+		updated.replace_range(start..end, &replacement);
 	}
 	ensure!(
 		rnix::Root::parse(&updated).errors().is_empty(),
@@ -388,7 +462,7 @@ fn replace_imports(source: &str, file: &Path, legacy: &Path, packages: &Path) ->
 	Ok(updated)
 }
 
-fn atomic_write(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<()> {
 	use std::sync::atomic::{AtomicU64, Ordering};
 	static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 	let parent = path.parent().context("missing destination directory")?;
@@ -419,6 +493,211 @@ fn atomic_write(path: &Path, content: &str) -> Result<()> {
 		let _ = fs::remove_file(&temporary);
 	}
 	result.with_context(|| format!("writing {}", path.display()))
+}
+
+/// Fold a conventional target's generated modules into the supplied files.
+pub fn fold_inline_scope(
+	root: &Path,
+	home_main: &Path,
+	nixos_main: &Path,
+	home: bool,
+) -> Result<bool> {
+	use super::{PackageMode, rendered_home_integration, rendered_profile_module};
+	use crate::inline::{self, Doc};
+
+	let scope = if home { "home" } else { "system" };
+	let paths = ["packages", "flakes", "settings", "profile", "integration"]
+		.map(|kind| root.join(format!("nixbox-{scope}-{kind}.nix")));
+	let mut legacy = BTreeMap::new();
+	for (index, path) in paths.iter().enumerate() {
+		if index == 4 && !home {
+			continue;
+		}
+		let metadata = match fs::symlink_metadata(path) {
+			Ok(metadata) => metadata,
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+			Err(err) => return Err(err.into()),
+		};
+		ensure!(
+			metadata.is_file(),
+			"{} is not a regular generated file",
+			path.display()
+		);
+		legacy.insert(index, fs::read_to_string(path)?);
+	}
+	if legacy.is_empty() {
+		return Ok(false);
+	}
+
+	let main = if home { home_main } else { nixos_main };
+	let mut updates = BTreeMap::new();
+	if legacy.keys().any(|index| *index != 4) {
+		let original =
+			fs::read_to_string(main).with_context(|| format!("reading {}", main.display()))?;
+		let main_source = paths
+			.iter()
+			.enumerate()
+			.filter(|(index, _)| legacy.contains_key(index))
+			.try_fold(original.clone(), |source, (_, path)| {
+				replace_imports(&source, main, path, None)
+			})?;
+		let mut doc = Doc::parse(&main_source);
+		let mut desired = inline::load_packages(&doc, home);
+		let mut flakes = inline::load_flakes(&doc, home);
+		let mut adopt_flakes = false;
+		if let Some(source) = legacy.get(&0) {
+			let packages = parse(source);
+			let incoming = parse_flakes(source);
+			verify_generated(source, &[render(&packages, &incoming, home)], &paths[0])?;
+			desired.packages.extend(packages.packages);
+			if packages.mode == PackageMode::Profile {
+				desired.mode = PackageMode::Profile;
+			}
+			adopt_flakes |= merge_flakes(&mut flakes, incoming)?;
+		}
+		if let Some(source) = legacy.get(&1) {
+			let incoming = parse_flakes(source);
+			let option = inline::package_attr(home, PackageMode::Configuration);
+			verify_generated(
+				source,
+				&[
+					render_legacy_flakes(&incoming, option),
+					render_legacy_flakes(&incoming, "nixbox.packages"),
+				],
+				&paths[1],
+			)?;
+			adopt_flakes |= merge_flakes(&mut flakes, incoming)?;
+		}
+		if let Some(source) = legacy.get(&3) {
+			verify_generated(source, &[rendered_profile_module(home)], &paths[3])?;
+			desired.mode = PackageMode::Profile;
+		}
+		if legacy.contains_key(&0) || legacy.contains_key(&3) {
+			inline::edit_packages(&mut doc, home, &desired)?;
+		}
+		if adopt_flakes {
+			inline::edit_flakes(&mut doc, home, &flakes, desired.mode)?;
+		}
+		if let Some(source) = legacy.get(&2) {
+			let incoming = crate::settings::parse(source);
+			verify_generated(source, &[crate::settings::render(&incoming)], &paths[2])?;
+			let mut settings = inline::load_settings(&doc);
+			for (key, value) in incoming.values {
+				settings.values.entry(key).or_insert(value);
+			}
+			inline::edit_settings(&mut doc, &settings)?;
+		}
+		updates.insert(main.to_path_buf(), (original, doc.render()));
+	}
+
+	if let Some(source) = legacy.get(&4) {
+		let enabled = rendered_home_integration(true);
+		let active = signature(source)? == signature(&enabled)?;
+		verify_generated(
+			source,
+			&[enabled.clone(), rendered_home_integration(false)],
+			&paths[4],
+		)?;
+		if active {
+			let (original, updated) = match updates.remove(nixos_main) {
+				Some(change) => change,
+				None => {
+					let original = fs::read_to_string(nixos_main)
+						.with_context(|| format!("reading {}", nixos_main.display()))?;
+					(original.clone(), original)
+				}
+			};
+			let mut doc = Doc::parse(&updated);
+			doc.set_inline_import("home-integration", &enabled, true)?;
+			updates.insert(nixos_main.to_path_buf(), (original, doc.render()));
+		}
+	}
+
+	let obsolete: Vec<_> = legacy
+		.into_iter()
+		.map(|(index, content)| (&paths[index], content))
+		.collect();
+	let mut sources = BTreeSet::new();
+	for source in [root, home_main, nixos_main] {
+		collect_sources(source, &mut sources)?;
+	}
+	sources.extend(updates.keys().cloned());
+	for source in sources {
+		if obsolete.iter().any(|(path, _)| **path == source) {
+			continue;
+		}
+		let (original, mut updated) = match updates.remove(&source) {
+			Some(change) => change,
+			None => {
+				let original = fs::read_to_string(&source)?;
+				(original.clone(), original)
+			}
+		};
+		for (path, _) in &obsolete {
+			if updated.contains(
+				path.file_name()
+					.unwrap_or_default()
+					.to_string_lossy()
+					.as_ref(),
+			) {
+				updated = replace_imports(&updated, &source, path, None)
+					.with_context(|| format!("updating imports in {}", source.display()))?;
+			}
+		}
+		if original != updated {
+			updates.insert(source, (original, updated));
+		}
+	}
+
+	let mut changes: Vec<_> = updates
+		.into_iter()
+		.map(|(path, (before, after))| crate::dendritic::FileChange {
+			path,
+			before: Some(before),
+			after: Some(after),
+		})
+		.collect();
+	changes.extend(
+		obsolete
+			.into_iter()
+			.map(|(path, before)| crate::dendritic::FileChange {
+				path: path.clone(),
+				before: Some(before),
+				after: None,
+			}),
+	);
+	crate::dendritic::FileChange::apply_all(&changes)?;
+	Ok(true)
+}
+
+fn verify_generated(source: &str, candidates: &[String], path: &Path) -> Result<()> {
+	let actual = signature(source).with_context(|| format!("parsing {}", path.display()))?;
+	ensure!(
+		candidates
+			.iter()
+			.any(|candidate| signature(candidate).is_ok_and(|expected| expected == actual)),
+		"{} contains unrecognised edits; originals were left in place",
+		path.display()
+	);
+	Ok(())
+}
+
+fn merge_flakes(target: &mut FlakeManifest, incoming: FlakeManifest) -> Result<bool> {
+	let changed = !(incoming.modules.is_empty() && incoming.packages.is_empty());
+	for (repo, input) in incoming.inputs {
+		ensure!(
+			!target.contains(&repo) || target.input_for(&repo) == input,
+			"{repo} is wired through different inputs"
+		);
+		target.inputs.insert(repo, input);
+	}
+	for (repo, modules) in incoming.modules {
+		target.modules.entry(repo).or_default().extend(modules);
+	}
+	for (repo, packages) in incoming.packages {
+		target.packages.entry(repo).or_default().extend(packages);
+	}
+	Ok(changed)
 }
 
 #[cfg(test)]
@@ -495,7 +774,7 @@ mod tests {
 				);
 				assert_eq!(
 					fs::read_to_string(&main).unwrap(),
-					"{ ... }: { imports = [ ./nixbox-packages.nix  ]; }"
+					"{ ... }: { imports = [ ./nixbox-packages.nix ]; }"
 				);
 				let combined = fs::read_to_string(&packages).unwrap();
 				assert!(
@@ -576,7 +855,7 @@ mod tests {
 		assert!(updated.contains("x = \"../nixbox-flakes.nix\";"));
 		assert!(
 			updated
-				.contains("imports = [  ../nixbox-flakes.nix.bak ] ++ [ ../nixbox-packages.nix ];")
+				.contains("imports = [ ../nixbox-flakes.nix.bak ] ++ [ ../nixbox-packages.nix ];")
 		);
 		assert!(updated.contains("other.imports = [ ../nixbox-packages.nix ];"));
 	}
@@ -600,7 +879,7 @@ mod tests {
 		migrate_flake_file(&relative, &legacy, std::slice::from_ref(&fixture.0), true).unwrap();
 		assert_eq!(
 			fs::read_to_string(&main).unwrap(),
-			"{ ... }: { imports = [  ./nixbox-packages.nix ]; }"
+			"{ ... }: { imports = [ ./nixbox-packages.nix ]; }"
 		);
 		assert!(relative.exists());
 	}

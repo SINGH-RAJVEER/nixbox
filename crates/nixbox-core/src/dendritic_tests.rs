@@ -104,7 +104,7 @@ async fn detection_mode_switches_placement_and_blocks_disabled_dendritic_writes(
 	assert!(session.engine.config.native_modules_dir.is_none());
 	assert_eq!(
 		session.engine.config.managed_file_for(Target::NixosSystem),
-		root.join("nixbox-system-packages.nix")
+		root.join("configuration.nix")
 	);
 	assert!(
 		crate::configurations::choices(&session.engine.config)
@@ -185,16 +185,11 @@ fn detection_disabled_keeps_conventional_imports_and_ignores_ambiguous_choices()
 			&mut SilentReporter,
 		)
 		.unwrap();
-	assert!(
-		std::fs::read_to_string(root.join("configuration.nix"))
-			.unwrap()
-			.contains("./nixbox-system-packages.nix")
+	assert_eq!(
+		std::fs::read_to_string(root.join("configuration.nix")).unwrap(),
+		"{ pkgs, ... }: { imports = [];\n  environment.systemPackages = [\n    pkgs.hello\n  ];\n}"
 	);
-	assert!(
-		!std::fs::read_to_string(root.join("nixbox-system-packages.nix"))
-			.unwrap()
-			.contains("flake.modules")
-	);
+	assert!(!root.join("nixbox-system-packages.nix").exists());
 	multiple_targets(&dir);
 	assert!(Engine::with_config(engine.config.clone()).is_ok());
 	assert!(

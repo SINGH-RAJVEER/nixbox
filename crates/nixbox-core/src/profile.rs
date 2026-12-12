@@ -69,6 +69,7 @@ impl Engine {
 						}),
 						Op::UninstallFlake { repo, scope } => {
 							ManagedFlakeFile::new(self.config.flake_manifest_for(*scope))
+								.scoped(*scope == Target::HomeManager)
 								.load()
 								.map_or(true, |manifest| manifest.modules.contains_key(repo))
 						}
@@ -397,12 +398,10 @@ mod tests {
 		assert_eq!(loaded.mode, PackageMode::Profile);
 		assert_eq!(loaded.packages.len(), 2);
 		assert!(read(&managed).contains("nixbox.packages = ["));
-		let integration = config.home_integration_file();
+		let integration = config.main_file_for(Target::NixosSystem);
 		assert!(read(&integration).contains("environment.profiles"));
-		assert!(
-			read(&config.main_file_for(Target::NixosSystem))
-				.contains("./nixbox-home-integration.nix")
-		);
+		assert!(!config.home_integration_file().exists());
+		assert!(!config.profile_module_for(Target::HomeManager).exists());
 
 		engine
 			.apply(

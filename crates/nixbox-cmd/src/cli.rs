@@ -246,7 +246,7 @@ impl Cli {
 			Some(Command::Status) => commands::status::run(&self.global),
 			Some(Command::Doctor) => commands::doctor::run(&self.global).await,
 			Some(Command::Flake { action }) => commands::flake::run(&action, &self.global).await,
-			Some(Command::Config { action }) => commands::config::run(&action, &self.global),
+			Some(Command::Config { action }) => commands::config::run(&action, &self.global).await,
 			Some(Command::Telemetry { action }) => commands::telemetry::run(&action, &self.global),
 			Some(Command::Commit(args)) => commands::commit::run(&args, &self.global),
 			Some(Command::Completions { shell }) => {

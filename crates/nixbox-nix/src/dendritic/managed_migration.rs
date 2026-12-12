@@ -1,5 +1,5 @@
 use super::*;
-use crate::manifest::{ManagedFile, ManagedFlakeFile};
+use crate::manifest::{ManagedFile, ManagedFlakeFile, atomic_write};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -23,7 +23,11 @@ impl FileChange {
 				}
 			}
 			ensure!(
-				fs::read_to_string(&change.path).ok() == change.before,
+				match fs::read_to_string(&change.path) {
+					Ok(content) => Some(content),
+					Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+					Err(error) => return Err(error.into()),
+				} == change.before,
 				"{} changed after the migration preview",
 				change.path.display()
 			);
@@ -33,24 +37,35 @@ impl FileChange {
 		}
 		for (index, change) in changes.iter().enumerate() {
 			let result = match &change.after {
-				Some(after) => fs::create_dir_all(
-					change
+				Some(after) => {
+					let parent = change
 						.path
 						.parent()
-						.context("migration path has no parent")?,
-				)
-				.and_then(|()| fs::write(&change.path, after)),
-				None => fs::remove_file(&change.path),
+						.context("migration path has no parent")?;
+					fs::create_dir_all(parent)
+						.map_err(anyhow::Error::from)
+						.and_then(|()| atomic_write(&change.path, after))
+				}
+				None => fs::remove_file(&change.path).map_err(anyhow::Error::from),
 			};
 			if let Err(error) = result {
+				let mut rollback_errors = Vec::new();
 				for previous in changes[..index].iter().rev() {
-					if let Some(before) = &previous.before {
-						fs::write(&previous.path, before)?;
-					} else if previous.path.exists() {
-						fs::remove_file(&previous.path)?;
+					let restored = match &previous.before {
+						Some(before) => atomic_write(&previous.path, before),
+						None => fs::remove_file(&previous.path).map_err(anyhow::Error::from),
+					};
+					if let Err(error) = restored {
+						rollback_errors.push(format!("{}: {error:#}", previous.path.display()));
 					}
 				}
-				return Err(error.into());
+				if !rollback_errors.is_empty() {
+					return Err(error.context(format!(
+						"rollback failed for {}",
+						rollback_errors.join(", ")
+					)));
+				}
+				return Err(error);
 			}
 		}
 		Ok(())
@@ -296,8 +311,8 @@ impl Layout {
 					sources
 						.iter()
 						.any(|(name, offset, body)| self.root.join(name) == *file
-							&& line >= *offset
-							&& line < offset + body.lines().count()
+							&& line >= *offset && line
+							< offset + body.lines().count()
 							&& !shared.contains(&(name.clone(), *offset))),
 					"{} imports the managed file for an unselected or shared target; split that import before converting",
 					file.display()

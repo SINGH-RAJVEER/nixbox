@@ -88,6 +88,7 @@ pub struct NixboxApp {
 	pub keyboard_previous_page: Page,
 	/// Whether Settings shows its keyboard shortcuts subpage.
 	pub shortcuts_open: bool,
+	pub(crate) migration: crate::migration::MigrationView,
 	pub repository: crate::repository::RepositoryControls,
 	pub session: Session,
 	pub page: Page,
@@ -314,6 +315,7 @@ impl NixboxApp {
 			keyboard,
 			keyboard_previous_page: Page::Packages,
 			shortcuts_open: false,
+			migration: Default::default(),
 			repository,
 			session,
 			page: Page::Packages,
@@ -396,6 +398,7 @@ impl NixboxApp {
 		if page == Page::Settings && self.page != Page::Settings {
 			self.keyboard_previous_page = self.page;
 		}
+		self.migration = Default::default();
 		self.page = page;
 		self.keyboard
 			.reset_mode(self.session.engine.config.input_mode);
@@ -439,7 +442,7 @@ impl NixboxApp {
 		self.set_page(page, window, cx);
 	}
 
-	fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
+	pub(crate) fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
 		self.status = status.into();
 		cx.notify();
 	}
@@ -1839,8 +1842,7 @@ mod tests {
 			assert!(
 				(close.right() - px(1172.)).abs() < px(1.)
 					&& ((close.top() + close.bottom()) / 2. - (first.top() + first.bottom()) / 2.)
-						.abs()
-						< px(1.),
+						.abs() < px(1.),
 				"The close button sits at the right, vertically centered with the tabs: {close:?}"
 			);
 			app.update(cx, |app, cx| {

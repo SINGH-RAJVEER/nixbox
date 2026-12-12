@@ -1,7 +1,9 @@
 pub mod build;
+pub mod config_migration;
 pub mod dendritic;
 pub mod flakes;
 pub mod hardware;
+pub mod inline;
 pub mod manifest;
 pub mod nix_log;
 pub mod options;
@@ -18,7 +20,7 @@ pub use build::{
 pub use flakes::{FlakeDetails, FlakeHit, fetch_flake_details, search_flakes};
 pub use manifest::{
 	FlakeManifest, FlakeOutput, ImportStatus, ManagedFile, ManagedFlakeFile, Manifest, PackageMode,
-	ensure_home_nix, ensure_imported, write_home_integration,
+	ensure_home_nix, ensure_imported, remove_import, write_home_integration, write_profile_module,
 };
 pub use options::{OptionEntry, OptionKind, OptionQuery, OptionSet, OptionSource, fetch_options};
 pub use scan::{

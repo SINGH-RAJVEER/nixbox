@@ -71,7 +71,7 @@ By default every package change rebuilds NixOS or Home Manager. `nb --target <ta
 
 | Command | Purpose |
 | --- | --- |
-| `nb profile setup` | Rewrite the generated files in profile mode, add the PATH wiring, and rebuild once. Accepts the flags above. |
+| `nb profile setup` | Move the target's packages into `nixbox.packages` in its main file, add the profile module and PATH wiring, and rebuild once. Accepts the flags above. |
 | `nb profile teardown` | Move the packages back into the configuration and rebuild. The profile stays on disk until you delete it. |
 | `nb profile generations` | List the profile's generations. |
 | `nb profile rollback [--to <generation>]` | Point the profile at its previous generation, or at the one given. |
@@ -114,6 +114,12 @@ A rebuild is recorded in `state.json` before it starts and cleared when it reach
 
 The TUI queues operations and applies them in a batch, and saves that queue to the same file. `nb resume` drains it one target at a time, in the order the queue first mentions each target, with one rebuild per target. `--dry-run` prints the queue without applying it, and `--discard` clears the file.
 
+## Configuration migration
+
+Enable the shared Experimental setting with `nb config set config-migration true`. Run `nb config migrate --dry-run` to see the tree for the selected target. Add `--verify` to compare evaluations during the preview. After reviewing the plan, use `nb config migrate --yes` to verify and write the files. Run `nb apply` to activate the configuration.
+
+See [Configuration migration](MANAGED_FILES.md#configuration-migration) for supported layouts and what moves into each file.
+
 ## Updating the system
 
 `nb update` runs three steps in order and stops at the first failure: `nix flake update --flake <config dir>` as your own user, `sudo nixos-rebuild switch`, and `home-manager switch` when the flake has a `homeConfigurations.<user>` output. Without one, Home Manager is a NixOS module and the NixOS switch already applied it. A package profile is set by each configuration switch, so profiles follow the update without a separate step. The update is recorded in `state.json` like any rebuild, so `nb resume` repeats a killed update, lock refresh included. The GUI Build page and the TUI Building tab start the same update. If a switch fails or the password prompt is cancelled, `flake.lock` keeps the new revisions; revert it from the version control tab, or run the update again once the failure is fixed. Resuming a killed update refreshes the inputs again, so it can pick up revisions newer than the interrupted run had.
@@ -127,7 +133,7 @@ The TUI queues operations and applies them in a batch, and saves that queue to t
 | `nb flake list` | List the flake modules and packages NixBox manages for the active target. `--json` prints `repo`, `kind` (`module` or `package`), and `output` for each. |
 | `nb flake add <owner/repo> [--output <path>]` | Add the flake as an input and wire an output into your configuration. `--output` selects an exact path from `flake info` and allows adding another output from the same repository. |
 | `nb flake remove <owner/repo>` | Drop every output NixBox manages for the flake, and its input once nothing else uses it. Alias: `rm`. |
-| `nb flake migrate <input>#<package>` | Move an existing hand-declared flake package into NixBox's generated module for the active target. `-a` migrates every eligible flake package in that target. |
+| `nb flake migrate <input>#<package>` | Mark an existing hand-declared flake package in the active target's main file as managed by NixBox. `-a` migrates every eligible flake package in that target. |
 
 Without `--output`, `flake add` installs the flake's first package on the Home Manager target, falling back to a Home Manager module when it has no packages. On the NixOS target it installs a NixOS module when available and otherwise falls back to the first package. Default modules take priority over other named modules. Quote paths containing shell-special characters, for example `nb flake add owner/repo --output 'packages.x86_64-linux."my.tool"'`. Packages can be selected for either target; NixOS and Home Manager modules can only be selected for their respective targets. `flake remove` keeps the root input when other files in the configuration still reference it. Outputs are discovered by evaluating the flake.
 

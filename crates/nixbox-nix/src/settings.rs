@@ -106,12 +106,45 @@ impl SettingsFile {
 		}
 		let raw = fs::read_to_string(&self.path)
 			.with_context(|| format!("reading {}", self.path.display()))?;
+		if !crate::inline::is_generated(&self.path) {
+			return Ok(crate::inline::load_settings(&crate::inline::Doc::parse(
+				&raw,
+			)));
+		}
 		Ok(parse(&raw))
 	}
 
 	pub fn write(&self, manifest: &SettingsManifest) -> Result<()> {
+		if !crate::inline::is_generated(&self.path) {
+			return crate::inline::write_settings(&self.path, manifest);
+		}
 		crate::dendritic::write(&self.path, render(manifest))
 			.with_context(|| format!("writing {}", self.path.display()))
+	}
+}
+
+/// When nixbox writes options into the user's own file, every definition in
+/// that file counts as nixbox's. Only the lines nixbox can rewrite in place
+/// really are: an option the file sets any other way, such as inside a
+/// nested `programs.git = { ... };`, is locked like one set in any other
+/// file, since a second definition would not evaluate.
+pub fn lock_unrecognised<'a>(
+	entries: impl IntoIterator<Item = &'a mut crate::options::OptionEntry>,
+	settings: &Path,
+) {
+	if crate::inline::is_generated(settings) || !settings.exists() {
+		return;
+	}
+	let known = SettingsFile::new(settings).load().unwrap_or_default();
+	let name = settings
+		.file_name()
+		.map(|name| name.to_string_lossy().into_owned())
+		.unwrap_or_default();
+	for entry in entries {
+		if entry.set_by_nixbox && !known.values.contains_key(&entry.path) {
+			entry.set_by_nixbox = false;
+			entry.defined_in.push(name.clone());
+		}
 	}
 }
 
@@ -127,7 +160,7 @@ pub(crate) fn render(manifest: &SettingsManifest) -> String {
 	format!("{SETTINGS_HEADER}\n{{ ... }}:\n{{\n\t{START_MARKER}\n{body}\t{END_MARKER}\n}}\n")
 }
 
-fn parse(raw: &str) -> SettingsManifest {
+pub(crate) fn parse(raw: &str) -> SettingsManifest {
 	let mut manifest = SettingsManifest::default();
 	let mut in_block = false;
 	for line in raw.lines() {
@@ -147,7 +180,7 @@ fn parse(raw: &str) -> SettingsManifest {
 }
 
 /// Parses `path = value;`, rejecting anything [`render`] would not produce.
-fn parse_line(line: &str) -> Option<(OptionPath, SettingValue)> {
+pub(crate) fn parse_line(line: &str) -> Option<(OptionPath, SettingValue)> {
 	let (path, rest) = parse_path(line)?;
 	let rest = rest.strip_prefix(" = ")?.strip_suffix(';')?;
 	Some((path, parse_value(rest)?))

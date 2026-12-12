@@ -65,6 +65,7 @@ pub fn scan_flakes(config: &Config) -> Vec<InstalledFlake> {
 	let mut out = Vec::new();
 	for scope in [Target::HomeManager, Target::NixosSystem] {
 		let managed = ManagedFlakeFile::new(config.flake_manifest_for(scope))
+			.scoped(scope == Target::HomeManager)
 			.load()
 			.unwrap_or_default();
 		let first = out.len();
@@ -144,10 +145,30 @@ impl Engine {
 		let repo = input_repos(&flake_file).remove(input).ok_or_else(|| {
 			anyhow::anyhow!("input `{input}` does not point to a supported GitHub repository")
 		})?;
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.scoped(scope == Target::HomeManager);
 		let mut manifest = managed.load()?;
 		if manifest.contains(&repo) && manifest.input_for(&repo) != input {
 			bail!("{repo} is already managed through a different input");
+		}
+		if managed.path() == main_file
+			&& self.manifest_for(scope).mode == nixbox_nix::PackageMode::Configuration
+		{
+			// The line is already where nixbox keeps packages: claiming it is
+			// all a migration has to do.
+			if !managed.adopt_package(input, package, &repo)? {
+				bail!(
+					"{input}#{package} changed in {} during migration",
+					main_file.display()
+				);
+			}
+			git_track(&main_file, reporter);
+			reporter.info(format!(
+				"nixbox now manages {input}#{package} in {}.",
+				main_file.display()
+			));
+			self.refresh_externals();
+			return Ok(());
 		}
 		let wired = self.pass_inputs(scope)?;
 		manifest.inputs.insert(repo.clone(), input.to_string());
@@ -232,7 +253,8 @@ impl Engine {
 		}
 
 		let wired = self.pass_inputs(scope)?;
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.scoped(scope == Target::HomeManager);
 		let mut manifest = managed.load()?;
 		manifest.inputs.insert(repo.to_string(), input.clone());
 		match output {
@@ -315,7 +337,8 @@ impl Engine {
 		scope: Target,
 		reporter: &mut dyn Reporter,
 	) -> Result<()> {
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.scoped(scope == Target::HomeManager);
 		let mut manifest = managed.load()?;
 		let input = manifest.input_for(repo);
 		if !manifest.remove(repo) {
@@ -349,7 +372,8 @@ impl Engine {
 		reporter: &mut dyn Reporter,
 	) -> Result<()> {
 		let name = output.display(input);
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.scoped(scope == Target::HomeManager);
 		let mut manifest = managed.load()?;
 		let repos: Vec<String> = manifest
 			.outputs()
@@ -433,7 +457,8 @@ impl Engine {
 
 	/// The flake outputs nixbox manages for `scope`, as `(repo, output)`.
 	pub fn managed_flakes(&self, scope: Target) -> Result<Vec<(String, FlakeOutput)>> {
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope));
+		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
+			.scoped(scope == Target::HomeManager);
 		Ok(managed.load()?.outputs())
 	}
 }
@@ -447,7 +472,7 @@ mod tests {
 
 	const FLAKE: &str = "{\n\tinputs = {\n\t\tnixpkgs.url = \"github:NixOS/nixpkgs/nixos-unstable\";\n\n\t\tllm-agents.url = \"github:numtide/llm-agents.nix\";\n\t};\n\n\toutputs = { self, nixpkgs, ... }@inputs: {\n\t\tnixosConfigurations.nixos = nixpkgs.lib.nixosSystem {\n\t\t\tspecialArgs = { inherit inputs; };\n\t\t\tmodules = [ ./configuration.nix ];\n\t\t};\n\t};\n}\n";
 	const SYSTEM: &str = "{ inputs, ... }:\n{\n\thome-manager = {\n\t\textraSpecialArgs = { inherit inputs; };\n\t\tusers.me = import ./home.nix;\n\t};\n}\n";
-	const HOME: &str = "{ inputs, pkgs, ... }:\n{\n\timports = [ ./nixbox-home-packages.nix ];\n\thome.packages = with pkgs; [\n\t\tinputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.chatgpt\n\t\tinputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code\n\t];\n}\n";
+	const HOME: &str = "{ inputs, pkgs, ... }:\n{\n\thome.packages = with pkgs; [\n\t\tinputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.chatgpt\n\t\tinputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code\n\t];\n}\n";
 
 	fn engine(dir: &crate::tests::TempConfigDir) -> Engine {
 		let config = dir.config();
@@ -537,11 +562,9 @@ mod tests {
 			)
 			.unwrap();
 
-		assert!(
-			!engine
-				.config
-				.flake_manifest_for(Target::HomeManager)
-				.exists()
+		assert_eq!(
+			std::fs::read_to_string(engine.config.main_file_for(Target::HomeManager)).unwrap(),
+			HOME
 		);
 		assert_eq!(
 			std::fs::read_to_string(engine.config.flake_file()).unwrap(),
@@ -567,14 +590,9 @@ mod tests {
 
 		let home =
 			std::fs::read_to_string(engine.config.main_file_for(Target::HomeManager)).unwrap();
-		assert!(!home.contains(".chatgpt"));
-		assert!(home.contains(".claude-code"));
-		assert!(home.contains("nixbox-home-packages.nix"));
-		let managed =
-			std::fs::read_to_string(engine.config.flake_manifest_for(Target::HomeManager)).unwrap();
-		assert!(
-			managed
-				.contains("inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.chatgpt")
+		assert_eq!(
+			home,
+			HOME.replace(".chatgpt\n", ".chatgpt # github:numtide/llm-agents.nix\n")
 		);
 		assert!(
 			std::fs::read_to_string(engine.config.flake_file())
@@ -619,11 +637,9 @@ mod tests {
 				)
 				.is_err()
 		);
-		assert!(
-			!engine
-				.config
-				.flake_manifest_for(Target::HomeManager)
-				.exists()
+		assert_eq!(
+			std::fs::read_to_string(&home_file).unwrap(),
+			"{ inputs, ... }: { home.packages = [ inputs.llm-agents.packages.x86_64-linux.chatgpt ]; }\n"
 		);
 	}
 
@@ -648,6 +664,11 @@ mod tests {
 			.find(|flake| flake.is_managed())
 			.expect("managed flake listed");
 		assert_eq!(managed.name(), "helium-browser#default");
+		assert!(
+			std::fs::read_to_string(engine.config.main_file_for(Target::HomeManager))
+				.unwrap()
+				.contains("inputs.helium-browser.packages.${pkgs.stdenv.hostPlatform.system}.default # github:oxcl/nix-flake-helium-browser")
+		);
 
 		engine
 			.apply(&remove("helium-browser", "default"), &mut SilentReporter)
@@ -655,6 +676,10 @@ mod tests {
 		assert_eq!(
 			std::fs::read_to_string(engine.config.flake_file()).unwrap(),
 			FLAKE
+		);
+		assert_eq!(
+			std::fs::read_to_string(engine.config.main_file_for(Target::HomeManager)).unwrap(),
+			HOME
 		);
 		assert!(engine.flakes.iter().all(|flake| !flake.is_managed()));
 		drop(dir);
