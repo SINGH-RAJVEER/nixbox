@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use directories::BaseDirs;
 use nixbox_config::Target;
-use nixbox_nix::manifest::{FlakeOutput, ManagedFlakeFile};
+use nixbox_nix::manifest::FlakeOutput;
 use nixbox_nix::wiring::attr_name;
 use nixbox_nix::{NIXOS_HOST, PackageMode, flake_has_home_configuration, home_configuration_name};
 use serde::{Deserialize, Serialize};
@@ -68,9 +68,8 @@ impl Engine {
 								.any(|entry| &entry.input == input && &entry.package == package)
 						}),
 						Op::UninstallFlake { repo, scope } => {
-							ManagedFlakeFile::new(self.config.flake_manifest_for(*scope))
-								.scoped(*scope == Target::HomeManager)
-								.load()
+							crate::configurations::flake_file(&self.config, *scope)
+								.and_then(|file| file.load())
 								.map_or(true, |manifest| manifest.modules.contains_key(repo))
 						}
 						_ => true,

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use nixbox_config::{Config, Target};
 use nixbox_nix::{
-	manifest::{FlakeOutput, ImportStatus, ManagedFlakeFile, ensure_imported},
+	manifest::{FlakeOutput, ImportStatus, ensure_imported},
 	scan::{remove_flake_package_from_source, scan_flake_packages},
 	wiring::{
 		ensure_flake_input, ensure_home_manager_special_args, ensure_inputs_passed,
@@ -64,9 +64,8 @@ pub fn scan_flakes(config: &Config) -> Vec<InstalledFlake> {
 	let repos = input_repos(&config.flake_file());
 	let mut out = Vec::new();
 	for scope in [Target::HomeManager, Target::NixosSystem] {
-		let managed = ManagedFlakeFile::new(config.flake_manifest_for(scope))
-			.scoped(scope == Target::HomeManager)
-			.load()
+		let managed = crate::configurations::flake_file(config, scope)
+			.and_then(|file| file.load())
 			.unwrap_or_default();
 		let first = out.len();
 		for (repo, output) in managed.outputs() {
@@ -145,8 +144,7 @@ impl Engine {
 		let repo = input_repos(&flake_file).remove(input).ok_or_else(|| {
 			anyhow::anyhow!("input `{input}` does not point to a supported GitHub repository")
 		})?;
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
-			.scoped(scope == Target::HomeManager);
+		let managed = crate::configurations::flake_file(&self.config, scope)?;
 		let mut manifest = managed.load()?;
 		if manifest.contains(&repo) && manifest.input_for(&repo) != input {
 			bail!("{repo} is already managed through a different input");
@@ -253,8 +251,7 @@ impl Engine {
 		}
 
 		let wired = self.pass_inputs(scope)?;
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
-			.scoped(scope == Target::HomeManager);
+		let managed = crate::configurations::flake_file(&self.config, scope)?;
 		let mut manifest = managed.load()?;
 		manifest.inputs.insert(repo.to_string(), input.clone());
 		match output {
@@ -276,7 +273,9 @@ impl Engine {
 			scope.label(),
 		));
 
-		note_import(&main_file, managed.path(), reporter);
+		if crate::configurations::selected_layout(&self.config)?.is_none() {
+			note_import(&main_file, managed.path(), reporter);
+		}
 		for path in [flake_file.as_path(), managed.path(), main_file.as_path()]
 			.into_iter()
 			.chain(wired.as_deref())
@@ -337,8 +336,7 @@ impl Engine {
 		scope: Target,
 		reporter: &mut dyn Reporter,
 	) -> Result<()> {
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
-			.scoped(scope == Target::HomeManager);
+		let managed = crate::configurations::flake_file(&self.config, scope)?;
 		let mut manifest = managed.load()?;
 		let input = manifest.input_for(repo);
 		if !manifest.remove(repo) {
@@ -372,8 +370,7 @@ impl Engine {
 		reporter: &mut dyn Reporter,
 	) -> Result<()> {
 		let name = output.display(input);
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
-			.scoped(scope == Target::HomeManager);
+		let managed = crate::configurations::flake_file(&self.config, scope)?;
 		let mut manifest = managed.load()?;
 		let repos: Vec<String> = manifest
 			.outputs()
@@ -457,8 +454,7 @@ impl Engine {
 
 	/// The flake outputs nixbox manages for `scope`, as `(repo, output)`.
 	pub fn managed_flakes(&self, scope: Target) -> Result<Vec<(String, FlakeOutput)>> {
-		let managed = ManagedFlakeFile::new(self.config.flake_manifest_for(scope))
-			.scoped(scope == Target::HomeManager);
+		let managed = crate::configurations::flake_file(&self.config, scope)?;
 		Ok(managed.load()?.outputs())
 	}
 }

@@ -21,7 +21,7 @@ use nixbox_nix::hardware::HardwareInventory;
 use nixbox_nix::settings::{OptionPath, SettingValue, option_path_display};
 use nixbox_nix::system_options::{
 	EditableOption, NixosConfiguration, SystemOption, discover_hosts, discover_options,
-	inspect_group,
+	inspect_group_in,
 };
 use tokio::task::AbortHandle;
 
@@ -395,17 +395,21 @@ impl NixboxApp {
 		}
 		self.nixos.cancel_inspection();
 		self.nixos.inspecting = true;
-		let settings_file = self
-			.session
-			.engine
-			.config
-			.settings_file_for(Target::NixosSystem)
-			.file_name()
-			.map(|name| name.to_string_lossy().into_owned())
-			.unwrap_or_default();
+		let Ok(settings) = self.session.engine.settings_source_for(Target::NixosSystem) else {
+			self.nixos.inspecting = false;
+			return;
+		};
+		let settings_file = settings.source_name(&configuration.root);
 		let epoch = self.nixos.detail_epoch;
 		let job = self.runtime.spawn(async move {
-			inspect_group(&configuration, &missing, &settings_file, EVALUATION_LIMIT).await
+			inspect_group_in(
+				&configuration,
+				&missing,
+				&settings_file,
+				&settings,
+				EVALUATION_LIMIT,
+			)
+			.await
 		});
 		self.nixos.detail_abort = Some(job.abort_handle());
 		self.nixos.detail_task = Some(cx.spawn(async move |this, cx| {

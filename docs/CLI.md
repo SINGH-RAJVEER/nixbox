@@ -176,4 +176,4 @@ Help, generated completions, and recovery hints use the executable name you ran.
 
 `3` is separate from `1` so a script can tell "NixBox could not do it" from "Nix said no". A `3` means the files are already correct and `nb apply` will retry the rebuild.
 
-For explicit managed-module conversion, preview with `nb config migrate-dendritic --dry-run --json`, then apply with `--yes`. Add `--relocate` to move existing root-level dendritic files into the tree. Host/user or standalone-output flags select the migration destination. This command changes files without activating them.
+For explicit managed-module conversion, preview with `nb config migrate-dendritic --dry-run --json`, then apply with `--yes`. The preview shows edits to existing modules and removal of old generated files. Host/user or standalone-output flags select the migration destination. This command changes files without activating them.

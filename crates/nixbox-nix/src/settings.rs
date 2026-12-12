@@ -89,11 +89,22 @@ pub fn option_path_display(path: &[String]) -> String {
 
 pub struct SettingsFile {
 	path: PathBuf,
+	module: Option<crate::dendritic::EditableModule>,
 }
 
 impl SettingsFile {
 	pub fn new(path: impl Into<PathBuf>) -> Self {
-		Self { path: path.into() }
+		Self {
+			path: path.into(),
+			module: None,
+		}
+	}
+
+	pub fn in_module(module: crate::dendritic::EditableModule) -> Self {
+		Self {
+			path: module.path().to_path_buf(),
+			module: Some(module),
+		}
 	}
 
 	pub fn path(&self) -> &Path {
@@ -101,6 +112,9 @@ impl SettingsFile {
 	}
 
 	pub fn load(&self) -> Result<SettingsManifest> {
+		if let Some(module) = &self.module {
+			return Ok(crate::inline::load_settings(&module.read()?));
+		}
 		if !self.path.exists() {
 			return Ok(SettingsManifest::default());
 		}
@@ -114,7 +128,25 @@ impl SettingsFile {
 		Ok(parse(&raw))
 	}
 
+	/// Match the relative source path used by Nix's definition provenance.
+	pub fn source_name(&self, root: &Path) -> String {
+		self.path
+			.strip_prefix(root)
+			.ok()
+			.filter(|path| !path.as_os_str().is_empty())
+			.map(|path| path.components().collect::<PathBuf>().display().to_string())
+			.or_else(|| {
+				self.path
+					.file_name()
+					.map(|name| name.to_string_lossy().into_owned())
+			})
+			.unwrap_or_default()
+	}
+
 	pub fn write(&self, manifest: &SettingsManifest) -> Result<()> {
+		if let Some(module) = &self.module {
+			return module.edit(false, |doc| crate::inline::edit_settings(doc, manifest));
+		}
 		if !crate::inline::is_generated(&self.path) {
 			return crate::inline::write_settings(&self.path, manifest);
 		}
@@ -128,22 +160,26 @@ impl SettingsFile {
 /// really are: an option the file sets any other way, such as inside a
 /// nested `programs.git = { ... };`, is locked like one set in any other
 /// file, since a second definition would not evaluate.
-pub fn lock_unrecognised<'a>(
-	entries: impl IntoIterator<Item = &'a mut crate::options::OptionEntry>,
-	settings: &Path,
-) {
-	if crate::inline::is_generated(settings) || !settings.exists() {
-		return;
-	}
-	let known = SettingsFile::new(settings).load().unwrap_or_default();
-	let name = settings
-		.file_name()
-		.map(|name| name.to_string_lossy().into_owned())
-		.unwrap_or_default();
-	for entry in entries {
-		if entry.set_by_nixbox && !known.values.contains_key(&entry.path) {
-			entry.set_by_nixbox = false;
-			entry.defined_in.push(name.clone());
+impl SettingsFile {
+	pub(crate) fn lock_unrecognised<'a>(
+		&self,
+		entries: impl IntoIterator<Item = &'a mut crate::options::OptionEntry>,
+	) {
+		if (self.module.is_none() && crate::inline::is_generated(&self.path)) || !self.path.exists()
+		{
+			return;
+		}
+		let known = self.load().unwrap_or_default();
+		let name = self
+			.path
+			.file_name()
+			.map(|name| name.to_string_lossy().into_owned())
+			.unwrap_or_default();
+		for entry in entries {
+			if entry.set_by_nixbox && !known.values.contains_key(&entry.path) {
+				entry.set_by_nixbox = false;
+				entry.defined_in.push(name.clone());
+			}
 		}
 	}
 }

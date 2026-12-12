@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::wiring::attr_name;
 
 mod migration;
-pub(crate) use migration::atomic_write;
+pub(crate) use migration::{atomic_write, merge_generated_flakes};
 pub use migration::{fold_inline_scope, migrate_flake_file, retire_modules};
 
 /// Creates a minimal `home.nix` in `dir` if one doesn't already exist, with
@@ -194,6 +194,7 @@ impl Manifest {
 pub struct ManagedFile {
 	path: PathBuf,
 	home: Option<bool>,
+	module: Option<crate::dendritic::EditableModule>,
 }
 
 impl ManagedFile {
@@ -201,6 +202,7 @@ impl ManagedFile {
 		Self {
 			path: path.into(),
 			home: None,
+			module: None,
 		}
 	}
 
@@ -213,6 +215,14 @@ impl ManagedFile {
 		self
 	}
 
+	pub fn in_module(module: crate::dendritic::EditableModule, home: bool) -> Self {
+		Self {
+			path: module.path().to_path_buf(),
+			home: Some(home),
+			module: Some(module),
+		}
+	}
+
 	pub fn path(&self) -> &Path {
 		&self.path
 	}
@@ -220,10 +230,16 @@ impl ManagedFile {
 	/// Whether this is the user's own file rather than a generated module.
 	#[must_use]
 	pub fn is_inline(&self) -> bool {
-		!crate::inline::is_generated(&self.path)
+		self.module.is_some() || !crate::inline::is_generated(&self.path)
 	}
 
 	pub fn load(&self) -> Result<Manifest> {
+		if let Some(module) = &self.module {
+			return Ok(crate::inline::load_packages(
+				&module.read()?,
+				self.home.unwrap_or(false),
+			));
+		}
 		if !self.path.exists() {
 			return Ok(Manifest::default());
 		}
@@ -238,6 +254,11 @@ impl ManagedFile {
 	}
 
 	pub fn write_home_manager(&self, manifest: &Manifest) -> Result<()> {
+		if let Some(module) = &self.module {
+			return module.edit(false, |doc| {
+				crate::inline::edit_packages(doc, true, manifest)
+			});
+		}
 		if self.is_inline() {
 			return crate::inline::write_packages(&self.path, true, manifest);
 		}
@@ -248,6 +269,11 @@ impl ManagedFile {
 	}
 
 	pub fn write_nixos(&self, manifest: &Manifest) -> Result<()> {
+		if let Some(module) = &self.module {
+			return module.edit(false, |doc| {
+				crate::inline::edit_packages(doc, false, manifest)
+			});
+		}
 		if self.is_inline() {
 			return crate::inline::write_packages(&self.path, false, manifest);
 		}
@@ -266,6 +292,7 @@ impl ManagedFile {
 pub struct ManagedFlakeFile {
 	path: PathBuf,
 	home: Option<bool>,
+	module: Option<crate::dendritic::EditableModule>,
 }
 
 impl ManagedFlakeFile {
@@ -273,6 +300,7 @@ impl ManagedFlakeFile {
 		Self {
 			path: path.into(),
 			home: None,
+			module: None,
 		}
 	}
 
@@ -283,15 +311,29 @@ impl ManagedFlakeFile {
 		self
 	}
 
+	pub fn in_module(module: crate::dendritic::EditableModule, home: bool) -> Self {
+		Self {
+			path: module.path().to_path_buf(),
+			home: Some(home),
+			module: Some(module),
+		}
+	}
+
 	pub fn path(&self) -> &Path {
 		&self.path
 	}
 
 	fn is_inline(&self) -> bool {
-		!crate::inline::is_generated(&self.path)
+		self.module.is_some() || !crate::inline::is_generated(&self.path)
 	}
 
 	pub fn load(&self) -> Result<FlakeManifest> {
+		if let Some(module) = &self.module {
+			return Ok(crate::inline::load_flakes(
+				&module.read()?,
+				self.home.unwrap_or(false),
+			));
+		}
 		if !self.path.exists() {
 			return Ok(FlakeManifest::default());
 		}
@@ -308,6 +350,11 @@ impl ManagedFlakeFile {
 	/// Updates flake outputs while preserving the nixpkgs entries and profile
 	/// wiring in the same package module.
 	pub fn write_home_manager(&self, manifest: &FlakeManifest, mode: PackageMode) -> Result<()> {
+		if let Some(module) = &self.module {
+			return module.edit(!manifest.outputs().is_empty(), |doc| {
+				crate::inline::edit_flakes(doc, true, manifest, mode)
+			});
+		}
 		if self.is_inline() {
 			return crate::inline::write_flakes(&self.path, true, manifest, mode);
 		}
@@ -318,6 +365,11 @@ impl ManagedFlakeFile {
 	}
 
 	pub fn write_nixos(&self, manifest: &FlakeManifest, mode: PackageMode) -> Result<()> {
+		if let Some(module) = &self.module {
+			return module.edit(!manifest.outputs().is_empty(), |doc| {
+				crate::inline::edit_flakes(doc, false, manifest, mode)
+			});
+		}
 		if self.is_inline() {
 			return crate::inline::write_flakes(&self.path, false, manifest, mode);
 		}
@@ -836,14 +888,15 @@ fn insert_into_imports_list(raw: &str, import_str: &str) -> Option<String> {
 	let rest = &raw[after_bracket..];
 
 	// Detect multi-line vs single-line list.
-	let multiline =
-		rest.chars()
-			.take_while(|c| c.is_whitespace() && *c != '\n')
-			.count() < rest.len()
-			&& rest
-				.chars()
-				.take_while(|c| c.is_whitespace())
-				.any(|c| c == '\n');
+	let multiline = rest
+		.chars()
+		.take_while(|c| c.is_whitespace() && *c != '\n')
+		.count()
+		< rest.len()
+		&& rest
+			.chars()
+			.take_while(|c| c.is_whitespace())
+			.any(|c| c == '\n');
 
 	let mut out = String::with_capacity(raw.len() + import_str.len() + 8);
 	out.push_str(&raw[..after_bracket]);

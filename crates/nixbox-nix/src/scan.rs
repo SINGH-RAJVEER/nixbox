@@ -92,15 +92,16 @@ pub(crate) fn parse_flake_packages(raw: &str, target: ScanTarget) -> Vec<Externa
 		.into_iter()
 		.filter_map(|entry| {
 			let (input, package) = flake_package_token(&entry.token)?;
-			let migratable = entry.own_line
-				&& matches!(
-					(target, entry.source_attr.as_str()),
-					(ScanTarget::HomeManager, "home.packages")
-						| (ScanTarget::Nixos, "environment.systemPackages")
-				) && (entry
+			let package_list = matches!(
+				(target, entry.source_attr.as_str()),
+				(ScanTarget::HomeManager, "home.packages")
+					| (ScanTarget::Nixos, "environment.systemPackages")
+			);
+			let system_output = entry
 				.token
 				.contains(".packages.${pkgs.stdenv.hostPlatform.system}.")
-				|| entry.token.contains(".packages.${pkgs.system}."));
+				|| entry.token.contains(".packages.${pkgs.system}.");
+			let migratable = entry.own_line && package_list && system_output;
 			Some(ExternalFlakePackage {
 				input,
 				package,

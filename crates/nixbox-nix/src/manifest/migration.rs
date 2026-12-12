@@ -55,7 +55,8 @@ pub fn migrate_flake_file(
 		[option, "nixbox.packages"].into_iter().any(|option| {
 			signature(&render_legacy_flakes(&incoming, option))
 				.ok()
-				.as_ref() == Some(&old_signature)
+				.as_ref()
+				== Some(&old_signature)
 		}),
 		"cannot automatically merge {}: it contains unrecognised edits or incomplete markers; originals were left in place",
 		legacy.display()
@@ -553,7 +554,7 @@ pub fn fold_inline_scope(
 			if packages.mode == PackageMode::Profile {
 				desired.mode = PackageMode::Profile;
 			}
-			adopt_flakes |= merge_flakes(&mut flakes, incoming)?;
+			adopt_flakes |= merge_generated_flakes(&mut flakes, incoming)?;
 		}
 		if let Some(source) = legacy.get(&1) {
 			let incoming = parse_flakes(source);
@@ -566,7 +567,7 @@ pub fn fold_inline_scope(
 				],
 				&paths[1],
 			)?;
-			adopt_flakes |= merge_flakes(&mut flakes, incoming)?;
+			adopt_flakes |= merge_generated_flakes(&mut flakes, incoming)?;
 		}
 		if let Some(source) = legacy.get(&3) {
 			verify_generated(source, &[rendered_profile_module(home)], &paths[3])?;
@@ -682,7 +683,10 @@ fn verify_generated(source: &str, candidates: &[String], path: &Path) -> Result<
 	Ok(())
 }
 
-fn merge_flakes(target: &mut FlakeManifest, incoming: FlakeManifest) -> Result<bool> {
+pub(crate) fn merge_generated_flakes(
+	target: &mut FlakeManifest,
+	incoming: FlakeManifest,
+) -> Result<bool> {
 	let changed = !(incoming.modules.is_empty() && incoming.packages.is_empty());
 	for (repo, input) in incoming.inputs {
 		ensure!(

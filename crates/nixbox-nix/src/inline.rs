@@ -33,6 +33,7 @@ pub fn is_generated(path: &Path) -> bool {
 pub(crate) struct Doc {
 	pub(crate) lines: Vec<String>,
 	trailing_newline: bool,
+	lexical_inputs: bool,
 }
 
 /// A position in a [`Doc`]: line index and byte column.
@@ -71,6 +72,7 @@ impl Doc {
 		Self {
 			lines: raw.lines().map(str::to_string).collect(),
 			trailing_newline: raw.ends_with('\n') || raw.is_empty(),
+			lexical_inputs: false,
 		}
 	}
 
@@ -376,8 +378,13 @@ impl Doc {
 		let (open_line, open_col) = list.open;
 		let (close_line, close_col) = list.close;
 		let mut depth = 0i32;
-		for index in open_line..=close_line {
-			let line = &self.lines[index];
+		for (index, line) in self
+			.lines
+			.iter()
+			.enumerate()
+			.take(close_line + 1)
+			.skip(open_line)
+		{
 			let code = code(line);
 			let start = if index == open_line { open_col + 1 } else { 0 };
 			let end = if index == close_line {
@@ -658,7 +665,25 @@ impl Doc {
 	/// Makes sure the module's argument set names every one of `names`,
 	/// adding the missing ones. A module without arguments gains a
 	/// `{ ..., ... }:` header.
+	pub(crate) fn use_lexical_inputs(&mut self) {
+		self.lexical_inputs = true;
+	}
+
 	pub(crate) fn ensure_args(&mut self, names: &[&str]) -> Result<()> {
+		let filtered;
+		let names = if self.lexical_inputs {
+			filtered = names
+				.iter()
+				.copied()
+				.filter(|name| *name != "inputs")
+				.collect::<Vec<_>>();
+			filtered.as_slice()
+		} else {
+			names
+		};
+		if names.is_empty() {
+			return Ok(());
+		}
 		let chars = self.code_chars();
 		let first = chars
 			.iter()
@@ -950,6 +975,15 @@ pub(crate) fn load_flakes(doc: &Doc, home: bool) -> FlakeManifest {
 	manifest
 }
 
+pub(crate) fn validate_module(doc: &Doc) -> Result<()> {
+	let body = module_body(&doc.render())?;
+	ensure!(
+		binding(&body, "config").is_none() && binding(&body, "options").is_none(),
+		"edit packages and settings by hand in modules that use explicit config or options bindings"
+	);
+	Ok(())
+}
+
 fn module_body(source: &str) -> Result<SyntaxNode> {
 	let parsed = rnix::Root::parse(source);
 	ensure!(
@@ -976,14 +1010,31 @@ fn module_body(source: &str) -> Result<SyntaxNode> {
 }
 
 fn binding(body: &SyntaxNode, attr: &str) -> Option<SyntaxNode> {
-	body.children().find(|node| {
-		node.kind() == Kind::NODE_ATTRPATH_VALUE
-			&& node.children().next().is_some_and(|path| {
-				path.children()
-					.map(|part| crate::manifest::unquote(&part.to_string()))
-					.eq(attr.split('.').map(str::to_owned))
-			})
-	})
+	fn find(body: &SyntaxNode, attr: &[&str]) -> Option<SyntaxNode> {
+		body.children().find_map(|node| {
+			if node.kind() != Kind::NODE_ATTRPATH_VALUE {
+				return None;
+			}
+			let mut children = node.children();
+			let path: Vec<_> = children
+				.next()?
+				.children()
+				.map(|part| crate::manifest::unquote(&part.to_string()))
+				.collect();
+			if path == attr {
+				return Some(node);
+			}
+			let value = children.next()?;
+			if path.len() < attr.len()
+				&& path == attr[..path.len()]
+				&& value.kind() == Kind::NODE_ATTR_SET
+			{
+				return find(&value, &attr[path.len()..]);
+			}
+			None
+		})
+	}
+	find(body, &attr.split('.').collect::<Vec<_>>())
 }
 
 /// Change profile mode and optional NixOS PATH wiring in one transaction.
@@ -1136,7 +1187,7 @@ pub(crate) fn write_packages(path: &Path, home: bool, desired: &Manifest) -> Res
 }
 
 pub(crate) fn edit_packages(doc: &mut Doc, home: bool, desired: &Manifest) -> Result<()> {
-	module_body(&doc.render())?;
+	validate_module(doc)?;
 	switch_mode(doc, home, desired.mode)?;
 	let attr = package_attr(home, desired.mode);
 	let current = package_entries(doc, attr);
@@ -1263,6 +1314,7 @@ pub(crate) fn edit_flakes(
 	desired: &FlakeManifest,
 	mode: PackageMode,
 ) -> Result<()> {
+	validate_module(doc)?;
 	switch_mode(doc, home, mode)?;
 	let current = load_flakes(doc, home);
 	let attr = package_attr(home, mode);
@@ -1405,6 +1457,7 @@ pub(crate) fn write_settings(path: &Path, desired: &SettingsManifest) -> Result<
 }
 
 pub(crate) fn edit_settings(doc: &mut Doc, desired: &SettingsManifest) -> Result<()> {
+	validate_module(doc)?;
 	let current = setting_lines(doc);
 	let render = |path: &OptionPath, value: &SettingValue| {
 		format!(
@@ -1427,6 +1480,11 @@ pub(crate) fn edit_settings(doc: &mut Doc, desired: &SettingsManifest) -> Result
 	}
 	for (path, value) in &desired.values {
 		if !current.iter().any(|(found, _, _)| found == path) {
+			let attr = crate::settings::option_path_display(path);
+			ensure!(
+				doc.find_attr(&attr).is_none(),
+				"{attr} is already defined in a form nixbox cannot edit"
+			);
 			doc.add_binding(&[render(path, value)])?;
 		}
 	}
@@ -1729,6 +1787,22 @@ mod tests {
 			"{written}"
 		);
 		assert_eq!(load_settings(&Doc::read(&file.0).unwrap()), settings);
+	}
+
+	#[test]
+	fn hand_written_nested_package_lists_stay_in_place() {
+		let file = TempFile::new(
+			"nested-list",
+			"{ pkgs, ... }: { home = { packages = [ pkgs.fd ]; }; }",
+		);
+		let mut manifest = load_packages(&Doc::read(&file.0).unwrap(), true);
+		assert!(manifest.packages.contains("fd"));
+		manifest.add("ripgrep");
+		write_packages(&file.0, true, &manifest).unwrap();
+		assert_eq!(
+			file.read(),
+			"{ pkgs, ... }: { home = { packages = [ pkgs.fd pkgs.ripgrep ]; }; }"
+		);
 	}
 
 	#[test]

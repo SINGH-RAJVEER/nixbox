@@ -142,6 +142,10 @@ pub struct Config {
 	/// Discover native flake-parts modules instead of conventional entry files.
 	#[serde(default = "default_dendritic_detection")]
 	pub dendritic_detection: bool,
+	/// Add and remove packages with `nix profile` straight away, writing them
+	/// to the configuration but leaving the rebuild for an explicit sync.
+	#[serde(default)]
+	pub quick_install: bool,
 	/// Enable the experimental configuration migration preview.
 	#[serde(default)]
 	pub config_migration: bool,
@@ -217,6 +221,7 @@ impl Default for Config {
 			tab_labels: TabLabels::default(),
 			close_button: default_close_button(),
 			dendritic_detection: default_dendritic_detection(),
+			quick_install: false,
 			config_migration: false,
 			gui_shortcuts: BTreeMap::new(),
 			telemetry: TelemetrySettings::default(),
