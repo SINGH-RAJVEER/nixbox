@@ -122,89 +122,21 @@ By default it binds `127.0.0.1:8787` and creates a private `nixbox-telemetry.sql
 
 `daily_counts` groups by UTC day, release, interface, OS, architecture, and the typed observation. Repeated reports increment `total`; an individual total saturates at one trillion. The receiver retains the current UTC day plus the preceding 89 days. Cleanup runs on startup, ingestion, and every minute while idle, so expiry may lag the UTC day boundary by up to one minute. SQLite uses secure deletion and a delete journal. No public dashboard or query endpoint exposes the database; maintainers query it locally.
 
-For production, run the receiver behind an HTTPS proxy with access logs and body capture disabled, and apply the same retention to backups and infrastructure logs. The receiver does not provide TLS termination or authenticate public ingestion with a client secret. The deployed Nginx container terminates HTTPS and forwards to the private Axum container.
-
-## Legacy VPS deployment with Docker and Nginx
-
-This section and the next describe the retired DuckDNS deployment used by releases published before 2026-11-10. Current builds use the [Cloudflare Worker receiver](#cloudflare-worker-receiver).
-
-The files in [`deploy/telemetry`](../deploy/telemetry) build the receiver and Nginx as separate images. Docker Compose is stored as JSON so its indentation uses tabs; invoke it with `-f compose.json`. The receiver runs as UID 10001, with a read-only root filesystem, no Linux capabilities, and no published host port. Its `/data` directory uses the persistent `counts` volume. The standalone stack publishes Nginx on ports 80 and 58443. Both containers restart unless explicitly stopped; enable the Docker daemon at boot on the VPS. The current shared VM uses the separate NAT setup below.
-
-For the standalone stack, use a Linux VPS with Docker Engine and the Compose plugin. Point `nixb.duckdns.org` at the VPS's public address, keep that DuckDNS record updated if the address changes, and allow inbound TCP 80 and 58443 in the host and provider firewalls. HTTP-01 certificate validation needs public port 80. The NAT setup does not need public port 80 and can coexist with an application already using ports 80 and 443.
-
-Copy this checkout to `/opt/nixbox` on the VPS, then run:
-
-```bash
-cd /opt/nixbox/deploy/telemetry
-cp .env.example .env
-# Optionally set ACME_EMAIL in .env for the certificate account.
-./manage.sh init
-```
-
-`init` builds the images, starts the receiver and Nginx, and requests a [Let's Encrypt](https://letsencrypt.org/getting-started/) certificate with [Certbot's webroot challenge](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot). Without a certificate, Nginx serves only HTTP redirects and ACME challenge files; collection is unavailable over HTTP. After issuance, the script restarts Nginx with TLS. Certificate issuance fails if the hostname does not reach this VPS on port 80. Set an optional ACME email in `.env`; otherwise Certbot registers without email. Certificate and account state persist in the `certificates` volume. No DuckDNS account token is required by these containers.
-
-Verify the public service after initialization:
-
-```bash
-curl --fail --head https://nixb.duckdns.org:58443/health
-nb telemetry preview > /tmp/nixbox-example.json
-curl --fail --include -H 'Content-Type: application/json' --data-binary @/tmp/nixbox-example.json https://nixb.duckdns.org:58443/v1/telemetry
-./manage.sh status
-```
-
-Both HTTP requests should return 204. The second request deliberately adds synthetic counts to the receiver. It is a maintainer deployment check and does not enable collection on an installation. Release users control collection separately in Settings or with the `telemetry-enabled` CLI setting.
-
-Install the supplied renewal timer after the initial certificate succeeds:
-
-```bash
-sudo install -m 0644 nixbox-telemetry-renew.service nixbox-telemetry-renew.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now nixbox-telemetry-renew.timer
-sudo systemctl list-timers nixbox-telemetry-renew.timer
-```
-
-The timer invokes `manage.sh renew` twice daily with randomized delay and catches up after downtime. Certbot renews when due, then Nginx reloads the certificate. The unit assumes `/opt/nixbox`; edit `WorkingDirectory` and `ExecStart` if the checkout lives elsewhere. Renewal failure leaves the currently loaded certificate in place. Check `journalctl -u nixbox-telemetry-renew.service` for failures. Certificate operations contain the server hostname and ACME account information, but do not receive telemetry request bodies.
-
-Use `./manage.sh up` to rebuild and start after an update. Nginx refreshes the receiver's container DNS address every ten seconds. `./manage.sh down` stops the stack and preserves volumes. Avoid `docker compose down --volumes` when preserving aggregates or certificates. To query the database offline, stop the receiver and inspect `counts.sqlite3` in the Compose `counts` volume. Backups must follow the same 90-day aggregate retention; old snapshots can retain counters after expiry in the live database.
-
-The supplied Nginx config disables access logs and directs its error log to `/dev/null`, avoiding client addresses and request data in proxy logs. It forwards only the headers needed for JSON ingestion, without forwarding client IPs, authentication, cookies, or user agents. Request buffering to disk, proxy retries, and caching are disabled. It applies the receiver's 8 KiB body limit and permits collection only on the exact HTTPS path. Unknown HTTPS paths return 404. Provider firewalls, external proxies, CDN logs, and VPS backups remain operator-controlled and need separate retention verification before distributing a release.
-
-`TELEMETRY_DOMAIN` configures Nginx and certificate issuance, not installed applications. Keep it at `nixb.duckdns.org` for this release. `HTTP_PORT` and `HTTPS_PORT` select host bindings; the standalone defaults are 80 and 58443. `TELEMETRY_PUBLIC_HTTPS_PORT` sets the port in HTTP redirects and defaults to 58443. Neither server environment variables nor Docker configuration can enable telemetry in an installation.
-
-## Legacy shared VM and NAT deployment
-
-The collection server runs in the `nixbox-telemetry` Compose project at `/opt/nixbox-telemetry`. The VM has private IPv4 `10.10.10.140`; the provider's shared IPv4 is `148.113.1.66`. The provider forwards public TCP 58443 to VM port 18443. Public ports 80 and 443 reach the provider's Caddy service, while SlideSage owns those ports inside the VM. Telemetry uses neither existing proxy. Its Nginx publishes only port 18443, and its receiver has no published port. Each telemetry container has a half-CPU quota; receiver and Nginx memory limits are 128 MiB and 64 MiB.
-
-[`compose.nat.json`](../deploy/telemetry/compose.nat.json) uses prebuilt images so compiling Rust does not load the 1 GiB VM. Build the images with the supplied Dockerfiles on a build machine, save and transfer them, load them with `docker load`, and set their tags in `.env` using `.env.nat.example`. Place the NAT Compose file, `manage-nat.sh`, and `duckdns-acme.sh` in `/opt/nixbox-telemetry`. Set a provider TCP forwarding rule with public port 58443, internal port 18443, and no source-IP restriction.
-
-Certificates use the [acme.sh DuckDNS integration](https://github.com/acmesh-official/acme.sh/blob/master/dnsapi/dns_duckdns.sh) and Let's Encrypt DNS-01 validation, which works without public port 80. Store the DuckDNS token in `/opt/nixbox-telemetry/secrets/duckdns-token`, with parent directory mode `0700` and file mode `0600`. The Compose secret exposes it only to the one-shot ACME container. The `acme_state` volume holds the ACME account, renewal configuration, and saved DNS credentials; its directory and configuration files are restricted to root. No credential belongs in source control or an image build context.
-
-```bash
-cd /opt/nixbox-telemetry
-./manage-nat.sh init
-sudo install -m 0644 nixbox-telemetry-nat-renew.service nixbox-telemetry-nat-renew.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now nixbox-telemetry-nat-renew.timer
-./manage-nat.sh status
-```
-
-`manage-nat.sh init` obtains and installs the certificate, then starts only the telemetry containers. `renew` checks the existing ACME state and gracefully reloads telemetry's Nginx after a successful check. The timer runs twice daily with randomized delay and catches up after downtime. `up` starts the loaded images without compiling or pulling replacements. `down` stops only this Compose project and preserves its volumes. The original receiver-only bootstrap Compose file on the VM is not the active deployment; operational commands use `compose.nat.json` explicitly.
-
-On 2026-10-22, public HTTPS verification succeeded with normal certificate verification. The certificate names `nixb.duckdns.org`, was issued by Let's Encrypt, and expires on 2027-01-20. Health returned 204. Two synthetic reports with release `0.0.0` returned 204 and produced exactly two SQLite counter groups, each with count two. Malformed input returned 400, an 8,193-byte body returned 413, and an unknown path returned 404. Receiver and Nginx request tests produced no log output. The synthetic rows were removed after verification, leaving no test aggregates in the live store. The renewal service completed successfully and its timer is active.
-
-The same verification compared all six SlideSage container IDs, start times, and restart counts with the baseline; all matched. Checksums of its Compose file, Nginx template, and Cloudflare configuration also matched. Its public site returned HTTP 200 before and after deployment. No existing application container was restarted or reconfigured. Provider-level flow logs and backup retention remain outside application verification; the telemetry application and its Nginx retain no request bodies or client addresses.
+For production, run the receiver behind an HTTPS proxy with access logs and body capture disabled, and apply the same retention to backups and infrastructure logs. The receiver does not provide TLS termination or authenticate public ingestion with a client secret.
 
 ## Cloudflare Worker receiver
 
-[`deploy/cloudflare`](../deploy/cloudflare) replaces the VM stack with a Cloudflare Worker and one SQLite-backed Durable Object, `TelemetryStore`. It needs no container, VPS, Nginx, or certificate renewal, and it never cold-starts past the client's two-second deadline. `src/schema.ts` mirrors `telemetry/schema.rs` and must change with it. `src/index.ts` mirrors the Axum receiver: the same `daily_counts` table and observation keys, 8 KiB bodies, 4,096 groups per UTC day, totals saturating at one trillion, 90-day retention, 600 ingestion requests per minute held only in memory, and the same 204, 400, 403, 404, 413, 429, and 503 responses. Plain HTTP redirects to HTTPS with 308. A Durable Object alarm prunes expired days shortly after each UTC midnight, and every ingestion also prunes.
+[`telemetry`](../telemetry) replaces the VM stack with a Cloudflare Worker and one SQLite-backed Durable Object, `TelemetryStore`. It needs no container, VPS, Nginx, or certificate renewal. `src/schema.ts` mirrors `telemetry/schema.rs` and must change with it. `src/index.ts` mirrors the Axum receiver: the same `daily_counts` table and observation keys, 8 KiB bodies, 4,096 groups per UTC day, totals saturating at one trillion, 90-day retention, 600 ingestion requests per minute held only in memory, and the same 204, 400, 403, 404, 413, 429, and 503 responses. Plain HTTP redirects to HTTPS with 308. A Durable Object alarm prunes expired days shortly after each UTC midnight, and every ingestion also prunes.
+
+The Worker and its SQLite-backed Durable Object are supported on [Workers Free](https://developers.cloudflare.com/durable-objects/platform/pricing/). Check the Cloudflare account's Workers subscription before deploying. The account plan applies to every Worker in the account.
 
 Workers observability and Logpush are disabled in `wrangler.jsonc`, and the code never logs or reads `CF-Connecting-IP`. Data lives only in the Durable Object, so there is no separate database volume or backup to expire.
 
 ```bash
-cd deploy/cloudflare
-bun install
+cd telemetry
+bun install --frozen-lockfile
 bun test
-bunx tsc --noEmit
+bun run typecheck
 node node_modules/wrangler/bin/wrangler.js dev --local-protocol https   # wrangler dev cannot forward requests under Bun
 node node_modules/wrangler/bin/wrangler.js deploy                       # needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
 ```
@@ -219,7 +151,7 @@ To query the counts, use the Durable Object's data studio in the Cloudflare dash
 
 Cloudflare's edge terminates client TLS for `telemetry.rajveer.tech`. The Worker handles the request after termination and uses a managed Durable Object binding for storage. The Wrangler configuration controls the hostname and binding, while the Cloudflare zone controls visitor-facing TLS. For a deployment pilot, attach a disposable Worker and its own Durable Object to a staging custom domain with an active edge certificate and TLS 1.3 enabled. Cloudflare automatically negotiates `X25519MLKEM768` with compatible clients. Verify both groups against the staging hostname before relying on this behavior for telemetry. [Cloudflare's Workers and visitor TLS guidance](https://developers.cloudflare.com/use-cases/solutions/protect-traffic-post-quantum-encryption/#workers-pages-and-storage)
 
-In the retired standalone and NAT deployments, Nginx terminates TLS and proxies over private HTTP to the Axum receiver. Both layouts use the same [HTTPS template](../deploy/telemetry/nginx/https.conf.template). It lists `X25519MLKEM768` followed by OpenSSL's `DEFAULT` groups to preserve classical negotiation. This configuration requires Nginx linked against OpenSSL 3.5 or later. Rebuild the telemetry Nginx image to pick up the template. The NAT layout also needs the rebuilt image loaded under the tag selected by `TELEMETRY_NGINX_TAG`. Run `nginx -V` to check the linked library and validate the rendered configuration with `nginx -t` before switching images. [OpenSSL group list semantics](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+The retired Docker and Nginx deployment used the DuckDNS recipient. Its infrastructure files are available in repository history.
 
 A disposable Podman run built the telemetry image from `nginx:1.30.6-alpine` with OpenSSL 3.5.9 at runtime. The proxy forwarded loopback HTTPS requests to a stub receiver on a private container network. An OpenSSL 3.5.9 client verified the hostname and temporary ECDSA certificate, then received HTTP 204 from `/health` using each of these combinations.
 

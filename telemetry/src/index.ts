@@ -1,6 +1,3 @@
-// Aggregate-only NixBox telemetry receiver for Cloudflare Workers.
-// Mirrors crates/nixbox-core/src/telemetry/receiver.rs. It never logs, and never reads or stores client addresses.
-
 import { DurableObject } from "cloudflare:workers";
 import { MAX_REPORT_BYTES, parseReport, type Report } from "./schema";
 

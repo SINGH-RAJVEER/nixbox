@@ -12,5 +12,7 @@ CLAUDE.md
 /nixbox-telemetry.sqlite3*
 /deploy/telemetry/.env
 /deploy/telemetry/secrets/
-/deploy/cloudflare/node_modules/
-/deploy/cloudflare/.wrangler/
+/telemetry/node_modules/
+/telemetry/.wrangler/
+/telemetry/.dev.vars*
+/telemetry/.env*
