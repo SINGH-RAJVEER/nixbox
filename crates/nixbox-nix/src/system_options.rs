@@ -253,7 +253,12 @@ pub async fn inspect_group(
 		limit,
 	)
 	.await?;
-	Ok(group.into_options(settings_file))
+	let mut options = group.into_options(settings_file);
+	crate::settings::lock_unrecognised(
+		options.iter_mut().map(|option| &mut option.entry),
+		&configuration.root.join(settings_file),
+	);
+	Ok(options)
 }
 
 /// Lists output names without forcing their configurations to evaluate.

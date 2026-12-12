@@ -28,7 +28,7 @@ An option is editable when all of the following hold:
 
 - It is not read-only.
 - Its type is one NixBox can write and read back: `bool`, the integer types, `float`, `str` and its constrained forms, `enum` of strings, `list of string`, or `null or` any of these.
-- No file in your configuration, other than NixBox's settings module, defines it.
+- No file in your configuration defines it, except as a top-level `path = value;` line in the target's main file, which NixBox rewrites in place.
 - No upstream module defines it at normal priority. String lists are exempt, because list definitions merge.
 
 The last rule prevents broken rebuilds. If `configuration.nix` sets `programs.git.enable` and NixBox also wrote it, the module system would reject the two definitions for any type that does not merge. Such rows are dimmed and show `set in <file>`. Change those options in your own file, or remove your definition first. An upstream module can also set an option, for example when one program's module configures another. Definitions at `mkDefault` or option-default priority do not lock an option, because NixBox's plain definition overrides them. A definition at normal priority does lock it, and the row shows `set by another module`.
@@ -75,6 +75,6 @@ Unset stages removal of NixBox's value. Discard drops every staged change, Apply
 
 Applying queues one `SetOptions` operation carrying every staged change for the panel's scope. If a `SetOptions` for the same scope is already waiting behind a running rebuild, the new changes merge into it and newer values win, so several rounds of edits still produce one rebuild.
 
-When the operation runs, NixBox writes the values into `nixbox-home-settings.nix` or `nixbox-system-settings.nix` and imports that file into the target's entry file. It marks the files for Git visibility and rebuilds, like any other operation. See [Generated settings modules](MANAGED_FILES.md#generated-settings-modules) for the file format.
+When the operation runs, NixBox writes the values as top-level lines in the target's main file, rewriting a line it already has in place. It marks the file for Git visibility and rebuilds, like any other operation. See [Options in the main file](MANAGED_FILES.md#options-in-the-main-file) for the format.
 
 A value that passes the panel's checks can still fail the rebuild, for example an integer outside a port range. The file keeps the value, as with any failed rebuild. Open the panel again and change or unset it.

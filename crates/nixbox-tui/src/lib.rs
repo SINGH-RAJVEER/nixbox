@@ -1,10 +1,12 @@
 mod app;
 mod handlers;
+mod migration;
 mod nav;
 mod nixos;
 mod ops;
 mod options;
 mod repository;
+mod shortcuts;
 mod state;
 mod theme;
 mod ui;

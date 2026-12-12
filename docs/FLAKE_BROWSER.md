@@ -64,10 +64,9 @@ The queued installer performs these mutations:
 	- Home Manager with a standalone `homeManagerConfiguration`: ensure its `extraSpecialArgs` inherits `inputs`.
 	- Home Manager as a NixOS module (`home-manager.nixosModules.home-manager`): ensure `nixosSystem` has `specialArgs` with `inputs`, then ensure `home-manager.extraSpecialArgs` inherits `inputs`, either in `flake.nix` or in the NixOS entry file (usually `configuration.nix`). When it is missing, it is added to the `home-manager = { ... };` block or next to `home-manager.users`, and `inputs` is added to that file's module arguments.
 	An existing setting that lacks `inputs` gets `inherit inputs;` added to it. Settings bound to something other than a literal set are left alone.
-5. Add the selected module path or package attribute to `nixbox-home-packages.nix` or `nixbox-system-packages.nix`.
-6. Ensure the target entry module imports the combined package module.
-7. Mark every touched file with `git add --intent-to-add` when it is inside a Git work tree.
-8. Run the target rebuild through the normal queue.
+5. Add the selected package to the target entry file's package list, or the selected module to its `imports` list, adding `inputs` to the file's arguments when needed.
+6. Mark every touched file with `git add --intent-to-add` when it is inside a Git work tree.
+7. Run the target rebuild through the normal queue.
 
 For a configuration that wires `inputs` into Home Manager through the NixOS module and lists flake packages in `home.nix`, the result matches what a hand edit would produce. Installing `oxcl/nix-flake-helium-browser` adds this to `flake.nix`:
 
@@ -78,36 +77,33 @@ helium-browser = {
 };
 ```
 
-The generated Home Manager flake module then has this shape when one module and one package have been selected in separate operations:
+The target's main file then has this shape when one module and one package have been selected in separate operations:
 
 ```nix
-# Managed by nixbox. Do not edit by hand.
 { inputs, pkgs, ... }:
 {
 	imports = [
-		# nixbox:flakes:start
+		./hardware.nix
 		inputs.some-module.homeManagerModules.default # github:owner/some-module
-		# nixbox:flakes:end
 	];
-	home.packages = [
-		# nixbox:flake-packages:start
+	home.packages = with pkgs; [
+		fd
 		inputs.helium-browser.packages.${pkgs.stdenv.hostPlatform.system}.default # github:oxcl/nix-flake-helium-browser
-		# nixbox:flake-packages:end
 	];
 }
 ```
 
-The trailing comment records which repository each line belongs to, so the input can be found again when the flake is removed. Multiple packages and multiple modules from one repository can coexist in the generated file and can be removed individually from the Installed tab.
+The trailing comment marks the line as NixBox's and records which repository it belongs to, so the input can be found again when the flake is removed. Keep it if you move the line. Multiple packages and multiple modules from one repository can coexist and can be removed individually from the Installed tab.
 
 ## Duplicate outputs
 
-Installing a package that your target entry file already declares, through the same input, changes nothing: NixBox reports that the package is already declared and does not add a second copy to the generated module. Because an existing input for the repository is always reused, the two declarations would name the same package anyway.
+Installing a package that your target entry file already declares, through the same input, changes nothing: NixBox reports that the package is already declared and does not add a second copy. Because an existing input for the repository is always reused, the two declarations would name the same package anyway.
 
 ## Output removal
 
-The Installed tab lists every flake output in the configuration and removes one at a time: see the Installed section of the user guide. The package line is deleted from NixBox's generated module, from your entry file, or from both when both declare it.
+The Installed tab lists every flake output in the configuration and removes one at a time: see the Installed section of the user guide. Every dedicated line declaring the output is deleted from your entry file, whether NixBox or you wrote it.
 
-`nb flake remove <owner>/<repository>` drops all of the repository's lines from the generated module at once.
+`nb flake remove <owner>/<repository>` drops all of the repository's NixBox lines at once.
 
 Either way, NixBox then removes the root input only when nothing else uses it: the input stays when the flake's outputs mention it, another input `follows` it, or any `.nix` file under the configuration root other than `flake.nix` still references `inputs.<input>`. An input you declared yourself and also use in `home.nix` therefore survives removal of the nixbox-managed copy.
 

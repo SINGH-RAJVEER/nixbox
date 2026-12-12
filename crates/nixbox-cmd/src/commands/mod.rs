@@ -4,6 +4,7 @@ pub mod apply;
 pub mod commit;
 pub mod completions;
 pub mod config;
+pub mod config_migrate;
 pub mod doctor;
 pub mod flake;
 pub mod install;

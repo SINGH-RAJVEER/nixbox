@@ -20,10 +20,6 @@ def nixbox_fails(args: str) -> str:
 	return machine.fail("su -l tester -c 'nb " + args + "'")
 
 
-def managed() -> str:
-	return machine.succeed("cat /home/tester/.config/nixos/nixbox-system-packages.nix")
-
-
 def main_config() -> str:
 	return machine.succeed("cat /home/tester/.config/nixos/configuration.nix")
 
@@ -33,6 +29,15 @@ def declared_in_main_config() -> str:
 	# code is meaningful when asking what is still declared.
 	lines = main_config().splitlines()
 	return "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+
+
+def declares(name: str) -> bool:
+	# NixBox edits the main file itself, so its packages are what it declares.
+	for line in declared_in_main_config().splitlines():
+		token = line.split("#", 1)[0].strip()
+		if token in (name, f"pkgs.{name}"):
+			return True
+	return False
 
 
 with subtest("the testbed was seeded"):
@@ -49,22 +54,12 @@ with subtest("doctor passes on a well-formed testbed"):
 	doctor = nixbox("doctor")
 	assert "fail" not in doctor, doctor
 
-with subtest("scan finds the hand-declared package"):
-	scan = nixbox("scan")
-	assert "hello" in scan, scan
-	assert "environment.systemPackages" in scan, scan
+with subtest("the hand-declared package is managed in place"):
+	assert declares("hello"), main_config()
+	assert "nixbox-" not in main_config(), main_config()
+	machine.fail("test -e /home/tester/.config/nixos/nixbox-system-packages.nix")
 
-with subtest("migrate moves it into the managed file"):
-	nixbox("migrate hello --no-rebuild --yes")
-	assert "pkgs.hello" in managed(), managed()
-	assert "hello" not in declared_in_main_config(), main_config()
-
-with subtest("the managed file is imported and tracked by git"):
-	assert "./nixbox-system-packages.nix" in main_config(), main_config()
-	tracked = machine.succeed("su -l tester -c 'git -C ~/.config/nixos ls-files'")
-	assert "nixbox-system-packages.nix" in tracked, tracked
-
-with subtest("list reports what was migrated, as text and as json"):
+with subtest("list reports the main file's packages, as text and as json"):
 	assert "hello" in nixbox("list")
 	parsed = machine.succeed("su -l tester -c 'nb list --json' | jq -r '.[0].name'")
 	assert parsed.strip() == "hello", parsed
@@ -79,15 +74,22 @@ with subtest("a dry run writes nothing"):
 
 with subtest("remove drops it again"):
 	nixbox("remove hello --no-rebuild --yes")
-	assert "pkgs.hello" not in managed(), managed()
+	assert not declares("hello"), main_config()
 
 with subtest("removing something nixbox does not manage is an error"):
 	nixbox_fails("remove nosuchpackage --no-rebuild --yes")
 
-with subtest("apply rewrites a managed file that went missing"):
-	machine.succeed("rm /home/tester/.config/nixos/nixbox-system-packages.nix")
-	nixbox("apply --no-rebuild --yes")
-	machine.succeed("test -f /home/tester/.config/nixos/nixbox-system-packages.nix")
+with subtest("a hand edit to the main file is kept by the next change"):
+	machine.succeed(
+		"sed -i 's/^\\(\\s*\\)environment.systemPackages = with pkgs; \\[$/&\\n\\1\\tjq # added by hand/' "
+		+ "/home/tester/.config/nixos/configuration.nix"
+	)
+	assert declares("jq"), main_config()
+	nixbox("install hello --no-rebuild --yes")
+	assert declares("jq") and declares("hello"), main_config()
+	assert "jq # added by hand" in main_config(), main_config()
+	nixbox("remove hello jq --no-rebuild --yes")
+	assert not declares("jq") and not declares("hello"), main_config()
 
 with subtest("settings round-trip through the config command"):
 	nixbox("config set channel nixpkgs-unstable")
@@ -103,7 +105,7 @@ with subtest("search resolves against the nixpkgs pinned into the registry"):
 
 with subtest("install resolves a name and declares it"):
 	nixbox("install hello --no-rebuild --yes")
-	assert "pkgs.hello" in managed(), managed()
+	assert declares("hello"), main_config()
 	assert "hello" in nixbox("list")
 	nixbox("remove hello --no-rebuild --yes")
 
@@ -138,7 +140,7 @@ with subtest("resume applies a queue the TUI could have left behind"):
 		+ "\nJSON\n"
 	)
 	nixbox("resume --no-rebuild --yes")
-	assert "pkgs.hello" in managed(), managed()
+	assert declares("hello"), main_config()
 	# Applied work is dropped, so a second resume has nothing to do.
 	machine.fail("test -f /home/tester/.config/nixbox/state.json")
 	nixbox("remove hello --no-rebuild --yes")
@@ -161,7 +163,7 @@ with subtest("the separately installed CLI owns terminal commands"):
 	)
 	# And it does real work against the same managed file.
 	machine.succeed("su -l tester -c 'nb install hello --no-rebuild --yes'")
-	assert "pkgs.hello" in managed(), managed()
+	assert declares("hello"), main_config()
 	assert "hello" in nixbox("list")
 	machine.succeed("su -l tester -c 'nb remove hello --no-rebuild --yes'")
 
@@ -226,7 +228,7 @@ def uninstall(package: str) -> dict:
 
 
 def managed_flakes() -> str:
-	return read("nixbox-system-packages.nix")
+	return read("configuration.nix")
 
 
 def tui(keys: str) -> None:
@@ -256,9 +258,7 @@ with subtest("a queued flake package is wired in as a person would write it"):
 	assert flake.count("specialArgs") == 1, flake
 	line = f"inputs.helium-browser.packages.${{pkgs.stdenv.hostPlatform.system}}.default # github:{REPO}"
 	assert line in managed_flakes(), managed_flakes()
-	assert "./nixbox-system-packages.nix" in main_config(), main_config()
-	tracked = machine.succeed("su -l tester -c 'git -C ~/.config/nixos ls-files'")
-	assert "nixbox-system-packages.nix" in tracked, tracked
+	assert "nixbox-" not in main_config(), main_config()
 
 with subtest("flake list reports the managed package, as text and as json"):
 	listed = nixbox("flake list")
@@ -347,7 +347,7 @@ with subtest("flake remove drops every managed output of a flake at once"):
 # rebuild needs git-lfs from a substituter and fails here, which is fine:
 # what is checked is the file nixbox wrote and that Nix accepts it.
 
-SETTINGS = "nixbox-system-settings.nix"
+SETTINGS = "configuration.nix"
 
 
 def screen_has(text: str, timeout: int = 60) -> None:
@@ -394,9 +394,7 @@ with subtest("a staged option is applied into the settings module"):
 	machine.wait_until_succeeds(
 		f"grep -qF 'programs.git.lfs.enable = true;' {CONFIG}/{SETTINGS}", timeout=60
 	)
-	assert f"./{SETTINGS}" in main_config(), main_config()
-	tracked = machine.succeed("su -l tester -c 'git -C ~/.config/nixos ls-files'")
-	assert SETTINGS in tracked, tracked
+	assert "nixbox-" not in main_config(), main_config()
 	assert evaluated("programs.git.lfs.enable") == "true"
 
 with subtest("after the rebuild the panel shows the value as nixbox's"):
@@ -413,20 +411,19 @@ with subtest("unsetting removes the line again"):
 	screen_has("Staged unset programs.git.lfs.enable.")
 	tui("w")
 	machine.wait_until_succeeds(f"! grep -qF 'lfs' {CONFIG}/{SETTINGS}", timeout=600)
-	assert "nixbox:settings:start" in read(SETTINGS), read(SETTINGS)
 	assert evaluated("programs.git.lfs.enable") == "false"
 	machine.succeed("su -l tester -c 'tmux kill-session -t nb'")
 	nixbox("config set input-mode normal")
 	nixbox("remove git --no-rebuild --yes")
 
-with subtest("profile setup and teardown change only the package file's mode"):
+with subtest("profile setup and teardown move the main file's packages"):
 	# Offline, so nothing is rebuilt: this checks the files and that the
 	# guest's real module system accepts them.
 	nixbox("install hello --no-rebuild --yes")
-	before = managed()
 	nixbox("profile setup --no-rebuild --yes")
-	assert "# nixbox:mode profile" in managed(), managed()
-	assert "pkgs.hello" in managed(), managed()
+	assert "nixbox.packages = [" in main_config(), main_config()
+	assert "/* nixbox:profile */" in main_config(), main_config()
+	assert declares("hello"), main_config()
 	assert "nixbox-packages" in evaluated("nixbox.profile.drvPath")
 	# The profile build and the activation script share one store path, so
 	# a rebuild after a profile update leaves the profile alone.
@@ -434,5 +431,8 @@ with subtest("profile setup and teardown change only the package file's mode"):
 	assert environment in evaluated("system.activationScripts.nixboxProfile")
 	assert "/nix/var/nix/profiles/nixbox" in evaluated("environment.profiles")
 	nixbox("profile teardown --no-rebuild --yes")
-	assert managed() == before, managed()
+	assert "nixbox.packages" not in main_config(), main_config()
+	assert "nixbox-" not in main_config(), main_config()
+	machine.fail("test -e /home/tester/.config/nixos/nixbox-system-profile.nix")
+	assert declares("hello"), main_config()
 	nixbox("remove hello --no-rebuild --yes")
