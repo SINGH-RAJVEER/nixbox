@@ -21,6 +21,7 @@ tracing = { workspace = true }
 libc = { workspace = true }
 nixbox-config = { path = "../nixbox-config", version = "0.5.1" }
 rnix = "0.14"
+rowan = "0.16"
 
 [dev-dependencies]
 tempfile = { workspace = true }

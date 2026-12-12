@@ -5,7 +5,7 @@ NixBox is a desktop package manager for NixOS and Home Manager, with a terminal 
 ## What it does
 
 - Builds and caches a searchable package catalog from the direct `nixpkgs` input in your configuration's `flake.lock`.
-- Installs packages into separate generated modules for Home Manager and NixOS.
+- Installs packages straight into your own `home.nix` and `configuration.nix`, editing single lines and keeping everything else you wrote.
 - Finds supported package declarations in existing configuration files and can move simple declarations into NixBox management.
 - Searches GitHub for repositories with a root `flake.nix` and can install a default NixOS or Home Manager module, or a package output, from a conventional flake.
 - Queues changes by target, combines changes that can share a rebuild, streams build output, and restores interrupted work after restart.
@@ -113,9 +113,9 @@ Run `nixbox-gui` or use the desktop entry for the GUI, and `nixbox` for the term
 
 ## First run
 
-NixBox loads both generated package modules, scans the configured Home Manager and NixOS entry files, restores queued work from `~/.config/nixbox/state.json`, and starts preparing the package catalog. If the catalog cache does not match the locked nixpkgs revision, Nix evaluates the full package set once. Later searches use the cache without starting Nix.
+NixBox reads the packages in the configured Home Manager and NixOS entry files, scans them for other package declarations, restores queued work from `~/.config/nixbox/state.json`, and starts preparing the package catalog. If the catalog cache does not match the locked nixpkgs revision, Nix evaluates the full package set once. Later searches use the cache without starting Nix.
 
-Installing a package writes a generated module before the rebuild starts. NixBox does not roll back that file if the rebuild fails, so the generated module continues to describe the requested state and the failure remains visible on the next launch.
+Installing a package edits the entry file before the rebuild starts. NixBox does not roll back that edit if the rebuild fails, so the file continues to describe the requested state and the failure remains visible on the next launch.
 
 ## Documentation
 

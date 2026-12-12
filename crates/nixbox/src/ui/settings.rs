@@ -35,12 +35,16 @@ pub(crate) const PRIVACY_SECTION: usize = 3;
 pub(crate) const TERMINAL_SECTION: usize = 4;
 
 pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
+	if app.shortcuts_open {
+		return render_shortcuts(app, cx);
+	}
 	let nix = nix_section(app, cx);
 	let interface = interface_section(app, cx);
 	let window = window_section(app, cx);
 	let privacy = privacy_section(app, cx);
 	let terminal_apps = super::terminal_apps::render(cx);
-	let shortcuts = keyboard_section(app, cx);
+	let shortcuts = keyboard_section(cx);
+	let experimental = experimental_section(app, cx);
 	v_flex()
 		.size_full()
 		.child(page_header(
@@ -62,7 +66,37 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 				.child(window)
 				.child(privacy)
 				.child(terminal_apps)
-				.child(shortcuts),
+				.child(shortcuts)
+				.child(experimental),
+		)
+		.into_any_element()
+}
+
+/// The shortcut editor, a subpage of Settings that Esc or Back leaves.
+fn render_shortcuts(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
+	let back = Button::new("shortcuts-back")
+		.small()
+		.ghost()
+		.icon(IconName::ArrowLeft)
+		.label("Settings")
+		.on_click(cx.listener(|this, _, window, cx| this.show_shortcuts(false, window, cx)));
+	v_flex()
+		.size_full()
+		.child(page_header(
+			"Keyboard shortcuts",
+			"Desktop app only. Separate alternatives with commas (ctrl-f, f2) and sequence keys with spaces (d d). Clear a field to disable it; Enter or Apply saves.",
+			Some(back.into_any_element()),
+			cx,
+		))
+		.child(
+			v_flex()
+				.id("shortcuts-scroll")
+				.track_scroll(&app.keyboard.settings_scroll)
+				.flex_1()
+				.min_h_0()
+				.pb_6()
+				.overflow_y_scroll()
+				.child(shortcut_rows(app, cx)),
 		)
 		.into_any_element()
 }
@@ -144,12 +178,6 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		"Discover flake-parts hosts and Home Manager outputs."
 	};
 
-	let quick_install = Switch::new("quick-install")
-		.checked(config.quick_install)
-		.on_click(cx.listener(|this, checked: &bool, _, cx| {
-			this.set_quick_install(*checked, cx);
-		}));
-
 	let directory = configuration_directory(app, cx);
 	section(
 		"Nix configuration",
@@ -180,12 +208,6 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		"Detect dendritic configurations",
 		dendritic_note,
 		dendritic,
-		cx,
-	))
-	.child(setting(
-		"Quick install",
-		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
-		quick_install,
 		cx,
 	))
 	.child(nix_format_rows(config.nix_format, cx))
@@ -333,13 +355,61 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		.into_any_element()
 }
 
-fn keyboard_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
-	let mut rows = section(
-		"Keyboard shortcuts",
-		"Desktop app only. Separate alternatives with commas (ctrl-f, f2) and sequence keys with spaces (d d). Clear a field to disable it; Enter or Apply saves.",
+/// Features still settling in, shared with the terminal UI and `nb`.
+fn experimental_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
+	let quick_install = Switch::new("quick-install")
+		.checked(app.session.engine.config.quick_install)
+		.on_click(cx.listener(|this, checked: &bool, _, cx| {
+			this.set_quick_install(*checked, cx);
+		}));
+	let migration = Switch::new("config-migration")
+		.checked(app.session.engine.config.config_migration)
+		.on_click(cx.listener(|this, enabled: &bool, _, cx| {
+			this.set_config_migration(*enabled, cx);
+		}));
+	section(
+		"Experimental",
+		"May change or go away. Shared with the terminal UI and the command line.",
 		false,
 		cx,
-	);
+	)
+	.child(setting(
+		"Quick install",
+		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
+		quick_install,
+		cx,
+	))
+	.child(setting(
+		"Configuration migration",
+		"Preview how NixBox would reorganize the selected configuration.",
+		migration,
+		cx,
+	))
+	.when(app.session.engine.config.config_migration, |section| {
+		section.child(crate::migration::render(app, cx))
+	})
+	.into_any_element()
+}
+
+fn keyboard_section(cx: &mut Context<NixboxApp>) -> AnyElement {
+	let open = Button::new("open-shortcuts")
+		.small()
+		.outline()
+		.label("Edit shortcuts")
+		.icon(IconName::ChevronRight)
+		.on_click(cx.listener(|this, _, window, cx| this.show_shortcuts(true, window, cx)));
+	section("Keyboard shortcuts", "Desktop app only.", false, cx)
+		.child(setting(
+			"Shortcuts",
+			"Rebind, disable, or reset every desktop shortcut.",
+			h_flex().child(open),
+			cx,
+		))
+		.into_any_element()
+}
+
+fn shortcut_rows(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
+	let mut rows = v_flex().flex_shrink_0().max_w(rems(60.)).pb_2();
 	let mut group = "";
 	for shortcut in crate::keyboard::SHORTCUTS {
 		if group != shortcut.group {

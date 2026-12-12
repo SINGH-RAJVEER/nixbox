@@ -7,11 +7,9 @@ use anyhow::Result;
 use nixbox_config::{Config, Target};
 use nixbox_nix::build::flake_has_home_configuration;
 use nixbox_nix::options::{
-	OptionEntry, OptionKind, OptionQuery, OptionSet, OptionSource, fetch_options,
+	OptionEntry, OptionKind, OptionQuery, OptionSet, OptionSource, fetch_options_from,
 };
-use nixbox_nix::settings::{
-	OptionPath, SettingValue, SettingsFile, SettingsManifest, option_path_display,
-};
+use nixbox_nix::settings::{OptionPath, SettingValue, SettingsManifest, option_path_display};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -46,34 +44,46 @@ impl OptionChange {
 
 /// Reads the options `package` can be configured with in `scope`.
 pub async fn load_options(config: Config, scope: Target, package: String) -> Result<OptionSet> {
+	let (source, host, user) = evaluated_target(&config, scope).await?;
+	let root = config.home_manager_dir();
+	let file = crate::configurations::settings_file(&config, scope)?;
+	let settings_file = file.source_name(&root);
+	let query = OptionQuery {
+		root,
+		source,
+		host,
+		user,
+		package,
+		settings_file,
+	};
+	fetch_options_from(&query, &file, OPTIONS_TIMEOUT).await
+}
+
+/// The evaluated configuration that holds `scope`'s options: where it lives,
+/// the NixOS host, and the Home Manager user.
+pub(crate) async fn evaluated_target(
+	config: &Config,
+	scope: Target,
+) -> Result<(OptionSource, String, String)> {
 	let root = config.home_manager_dir();
 	let source = match scope {
 		Target::HomeManager if config.home_configuration.is_some() => OptionSource::Home,
 		Target::NixosSystem => OptionSource::Nixos,
+		Target::HomeManager if config.native_modules_dir.is_some() => OptionSource::HomeInNixos,
 		Target::HomeManager if flake_has_home_configuration(&root).await => OptionSource::Home,
 		Target::HomeManager => OptionSource::HomeInNixos,
 	};
-	let settings_file = config
-		.settings_file_for(scope)
-		.file_name()
-		.map(|name| name.to_string_lossy().into_owned())
-		.unwrap_or_default();
-	let query = OptionQuery {
-		root,
-		source,
-		host: config
-			.nixos_host
-			.clone()
-			.unwrap_or_else(|| NIXOS_HOST.into()),
-		user: crate::configurations::selected_layout(&config)?
-			.and_then(|layout| layout.home_user)
-			.map(|user| config.home_configuration.clone().unwrap_or(user))
-			.or_else(|| config.home_configuration.clone())
-			.unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "user".into())),
-		package,
-		settings_file,
-	};
-	fetch_options(&query, OPTIONS_TIMEOUT).await
+	let host = config
+		.nixos_host
+		.clone()
+		.unwrap_or_else(|| NIXOS_HOST.into());
+	let user = crate::configurations::selected_layout(config)?
+		.and_then(|layout| layout.home_user)
+		.map(|user| config.home_configuration.clone().unwrap_or(user))
+		.or_else(|| config.home_configuration.clone())
+		.or_else(|| config.home_user.clone())
+		.unwrap_or_else(|| std::env::var("USER").unwrap_or_else(|_| "user".into()));
+	Ok((source, host, user))
 }
 
 /// Why an option cannot be edited here, or `None` when it can.
@@ -311,8 +321,7 @@ impl Engine {
 			self.settings_for_mut(scope)
 				.apply(&change.path, change.value.as_ref());
 		}
-		let file = SettingsFile::new(self.config.settings_file_for(scope))
-			.with_format(self.config.nix_format);
+		let file = crate::configurations::settings_file(&self.config, scope)?;
 		file.write(self.settings_for(scope))?;
 		for change in changes {
 			reporter.info(format!("Set {} ({}).", change.label(), scope.label()));
@@ -323,7 +332,9 @@ impl Engine {
 			scope.label()
 		));
 		let main_file = self.config.main_file_for(scope);
-		note_import(&main_file, file.path(), reporter);
+		if crate::configurations::selected_layout(&self.config)?.is_none() {
+			note_import(&main_file, file.path(), reporter);
+		}
 		git_track(file.path(), reporter);
 		if main_file.exists() {
 			git_track(&main_file, reporter);
@@ -363,7 +374,7 @@ mod tests {
 	}
 
 	#[test]
-	fn setting_options_writes_the_settings_module_and_imports_it() {
+	fn setting_options_writes_them_into_the_main_file() {
 		let dir = temp_dir("settings-apply");
 		let mut config = dir.config();
 		config.nix_format = nixbox_config::NixFormat {
@@ -406,16 +417,15 @@ mod tests {
 		};
 		engine.apply(&unset, &mut SilentReporter).unwrap();
 
-		let written =
-			std::fs::read_to_string(config.settings_file_for(Target::HomeManager)).unwrap();
-		assert!(written.contains("\n   programs.git.lfs.enable = true;\n"));
-		assert!(!written.contains("ignores"));
-		let reloaded = SettingsFile::new(config.settings_file_for(Target::HomeManager))
+		let written = std::fs::read_to_string(config.main_file_for(Target::HomeManager)).unwrap();
+		assert_eq!(
+			written,
+			"{ pkgs, ... }:\n{\n  imports = [\n    ./other.nix\n  ];\n  programs.git.lfs.enable = true;\n}\n"
+		);
+		let reloaded = nixbox_nix::SettingsFile::new(config.settings_file_for(Target::HomeManager))
 			.load()
 			.unwrap();
 		assert_eq!(&reloaded, engine.settings_for(Target::HomeManager));
-		let main = std::fs::read_to_string(config.main_file_for(Target::HomeManager)).unwrap();
-		assert!(main.contains("./nixbox-home-settings.nix"));
 	}
 
 	#[test]

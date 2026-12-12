@@ -31,6 +31,20 @@ pub async fn run(args: &ResumeArgs, global: &GlobalArgs) -> Result<ExitCode> {
 		eprintln!("Nothing to resume.");
 		return Ok(ExitCode::SUCCESS);
 	};
+	if saved.pending_queue.is_empty()
+		&& saved.in_progress.is_none()
+		&& saved.last_error.is_none()
+		&& !args.discard
+	{
+		eprintln!("Nothing to resume.");
+		if !saved.unsynced.is_empty() {
+			eprintln!(
+				"Quick-installed changes are waiting for a rebuild; run `{} sync`.",
+				crate::program()
+			);
+		}
+		return Ok(ExitCode::SUCCESS);
+	}
 
 	if args.discard {
 		PersistedState::clear()?;

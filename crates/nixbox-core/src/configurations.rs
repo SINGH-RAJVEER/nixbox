@@ -163,3 +163,45 @@ impl Session {
 		Ok(())
 	}
 }
+
+/// Resolve the package declaration file without writing or adopting any files.
+pub fn package_file(config: &Config, scope: Target) -> Result<nixbox_nix::ManagedFile> {
+	let legacy = config.managed_file_for(scope);
+	let home = scope == Target::HomeManager;
+	if let Some(layout) = selected_layout(config)?
+		&& !legacy.exists()
+		&& let Some(module) = layout.editable_module(home)?
+	{
+		return Ok(nixbox_nix::ManagedFile::in_module(module, home).with_format(config.nix_format));
+	}
+	Ok(nixbox_nix::ManagedFile::new(legacy)
+		.scoped(home)
+		.with_format(config.nix_format))
+}
+
+pub(crate) fn flake_file(config: &Config, scope: Target) -> Result<nixbox_nix::ManagedFlakeFile> {
+	let legacy = config.flake_manifest_for(scope);
+	let home = scope == Target::HomeManager;
+	if let Some(layout) = selected_layout(config)?
+		&& !legacy.exists()
+		&& let Some(module) = layout.editable_module(home)?
+	{
+		return Ok(
+			nixbox_nix::ManagedFlakeFile::in_module(module, home).with_format(config.nix_format)
+		);
+	}
+	Ok(nixbox_nix::ManagedFlakeFile::new(legacy)
+		.scoped(home)
+		.with_format(config.nix_format))
+}
+
+pub(crate) fn settings_file(config: &Config, scope: Target) -> Result<nixbox_nix::SettingsFile> {
+	let legacy = config.settings_file_for(scope);
+	if let Some(layout) = selected_layout(config)?
+		&& !legacy.exists()
+		&& let Some(module) = layout.editable_module(scope == Target::HomeManager)?
+	{
+		return Ok(nixbox_nix::SettingsFile::in_module(module).with_format(config.nix_format));
+	}
+	Ok(nixbox_nix::SettingsFile::new(legacy).with_format(config.nix_format))
+}

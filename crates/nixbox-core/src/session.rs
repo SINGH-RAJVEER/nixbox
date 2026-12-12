@@ -25,7 +25,7 @@ use crate::engine::Engine;
 use crate::failure::{self, FailedRebuild, HeldBack, Remedy};
 use crate::op::Op;
 use crate::progress::{BuildProgress, Outcome};
-use crate::quick::{self, QuickInstall, QuickResult, QuickStep};
+use crate::quick::{self, QuickInstall, QuickOutcome, QuickState};
 use crate::rebuild::{self, Escalation, LogFormat};
 use crate::report::LogReporter;
 use crate::state::{InProgress, PersistedState};
@@ -40,11 +40,7 @@ const ERROR_LIMIT: usize = 32;
 /// The label of a [`Session::start_update`] rebuild.
 pub const UPDATE_LABEL: &str = "update the system";
 
-/// The label of a [`Session::sync`] rebuild of `scope`.
-#[must_use]
-pub fn sync_label(scope: Target) -> String {
-	format!("sync {}", scope.label())
-}
+pub use crate::quick::sync_label;
 
 /// The rebuild currently running.
 #[derive(Debug)]
@@ -56,14 +52,11 @@ struct ActiveBuild {
 	attempt: Option<ActivationAttempt>,
 	/// Set for a quick install, which changes the user's profile rather than
 	/// activating anything. Entries it added land here before it finishes.
-	quick: Option<Arc<Mutex<QuickResult>>>,
+	quick: Option<Arc<Mutex<Vec<QuickInstall>>>>,
 	/// Targets a successful run brings in step with their configuration.
 	syncs: Vec<Target>,
 	/// Quick profile entries a successful run removes again.
 	cleanup: Vec<String>,
-	/// Started by [`Session::sync`], which goes on to the next unsynced
-	/// target once the queue is empty.
-	syncing: bool,
 }
 
 /// What [`Session::enqueue`] did with an op.
@@ -130,12 +123,12 @@ pub struct Session {
 	pub held_back: Vec<HeldBack>,
 	/// Every error nix printed during the current rebuild, oldest first.
 	errors: Vec<String>,
-	/// Targets whose configuration has quick-installed changes no rebuild
-	/// has activated yet, oldest first. [`Session::sync`] rebuilds them.
-	pub unsynced: Vec<Target>,
-	/// Entries quick installs added to the user's profile, removed again
-	/// once a rebuild of their target succeeds.
-	pub quick_installs: Vec<QuickInstall>,
+	/// Unsynced targets and recorded profile entries, as last read from or
+	/// written to `state.json`, which every front-end shares.
+	pub quick: QuickState,
+	/// Set by [`Session::sync`]: once the queue is idle after a successful
+	/// rebuild, the next unsynced target is synced too.
+	sync_pending: bool,
 	build: Option<ActiveBuild>,
 	build_tx: mpsc::UnboundedSender<BuildEvent>,
 	escalation: Escalation,
@@ -164,8 +157,8 @@ impl Session {
 			last_failure: None,
 			held_back: Vec::new(),
 			errors: Vec::new(),
-			unsynced: Vec::new(),
-			quick_installs: Vec::new(),
+			quick: QuickState::default(),
+			sync_pending: false,
 			build: None,
 			build_tx,
 			escalation: Escalation::default(),
@@ -344,6 +337,9 @@ impl Session {
 						"The configuration identity changed; select its target first.".into(),
 					);
 				}
+				self.engine
+					.reload()
+					.map_err(|error| format!("Could not read the configuration: {error:#}"))?;
 				if !self.engine.manifest_for_mut(scope).remove(&package) {
 					return Err(format!(
 						"{package} is not in the {} manifest.",
@@ -390,6 +386,13 @@ impl Session {
 		if restored.is_empty() {
 			return;
 		}
+		if let Err(error) = self.engine.reload() {
+			self.log.push(format!(
+				"Could not read the configuration to restore packages: {error:#}"
+			));
+			self.held_back.extend(restored);
+			return;
+		}
 		for held in &restored {
 			self.engine.manifest_for_mut(scope).add(&held.package);
 		}
@@ -430,7 +433,7 @@ impl Session {
 			};
 
 			let batch = self.take_scope(scope);
-			if self.quick_applies(scope, &batch) {
+			if quick::applies(&self.engine, scope, &batch) {
 				match self.start_quick(scope, batch) {
 					Some(label) => return Some(label),
 					None => continue,
@@ -469,22 +472,35 @@ impl Session {
 		}
 	}
 
-	/// True when `batch` can skip its rebuild: quick installs are on, the
-	/// target installs packages through its configuration (a profile-mode
-	/// target already skips the switch), and every op only adds or removes a
-	/// package.
-	fn quick_applies(&self, scope: Target, batch: &[Op]) -> bool {
-		self.engine.config.quick_install
-			&& !rebuild::builds_vm()
-			&& self.engine.manifest_for(scope).mode == nixbox_nix::PackageMode::Configuration
-			&& !batch.is_empty()
-			&& batch.iter().all(quick::is_package_op)
+	/// The shared quick-install state, fresh from `state.json` so changes
+	/// another front-end made are seen.
+	fn load_quick(&self) -> QuickState {
+		if self.persistent {
+			QuickState::load()
+		} else {
+			self.quick.clone()
+		}
+	}
+
+	/// Keeps `quick` and writes it to `state.json`.
+	fn store_quick(&mut self, quick: QuickState) {
+		if self.persistent {
+			let _ = quick.save();
+		}
+		self.quick = quick;
+	}
+
+	/// Rereads the shared quick-install state, for a front-end that wants to
+	/// show changes made elsewhere.
+	pub fn refresh_quick(&mut self) {
+		self.quick = self.load_quick();
 	}
 
 	/// Writes `batch` and changes the user's profile to match, leaving the
 	/// configuration for [`Session::sync`]. Returns the run's label, or
 	/// `None` when nothing could be written.
 	fn start_quick(&mut self, scope: Target, batch: Vec<Op>) -> Option<String> {
+		let mut quick = self.load_quick();
 		let mut steps = Vec::new();
 		let mut notes = Vec::new();
 		let mut applied = 0_usize;
@@ -497,33 +513,7 @@ impl Session {
 				continue;
 			}
 			applied = applied.saturating_add(1);
-			let Some(installable) = quick::installable(&self.engine, &op) else {
-				continue;
-			};
-			if matches!(op, Op::Uninstall { .. } | Op::UninstallFlakeOutput { .. }) {
-				// Only an entry a quick install added can leave the profile
-				// now; anything the configuration installed stays until sync.
-				let (removed, kept) = std::mem::take(&mut self.quick_installs)
-					.into_iter()
-					.partition(|entry| entry.scope == scope && entry.installable == installable);
-				self.quick_installs = kept;
-				let removed: Vec<QuickInstall> = removed;
-				if removed.is_empty() {
-					notes.push(format!(
-						"{}: stays installed until Sync system rebuilds the configuration.",
-						op.label()
-					));
-				}
-				steps.extend(removed.into_iter().map(|entry| QuickStep::Remove {
-					element: entry.element,
-				}));
-			} else if !self
-				.quick_installs
-				.iter()
-				.any(|entry| entry.scope == scope && entry.installable == installable)
-			{
-				steps.push(QuickStep::Add { scope, installable });
-			}
+			notes.extend(quick.plan(&self.engine, scope, &op, &mut steps));
 		}
 		if applied == 0 {
 			self.log.extend(notes);
@@ -534,12 +524,11 @@ impl Session {
 			self.persist();
 			return None;
 		}
-		if !self.unsynced.contains(&scope) {
-			self.unsynced.push(scope);
-		}
+		quick.mark_unsynced(&self.engine.config.identity(), scope);
+		self.store_quick(quick);
 		let label = format!("quick apply {applied} {} change(s)", scope.label());
 		let (cancel_tx, cancel_rx) = oneshot::channel();
-		let result = Arc::new(Mutex::new(QuickResult::default()));
+		let added = Arc::new(Mutex::new(Vec::new()));
 		self.log = notes;
 		self.progress.start(&label);
 		self.build = Some(ActiveBuild {
@@ -548,19 +537,34 @@ impl Session {
 			activation: crate::Activation::Packages,
 			cancel: Some(cancel_tx),
 			attempt: None,
-			quick: Some(Arc::clone(&result)),
+			quick: Some(Arc::clone(&added)),
 			syncs: Vec::new(),
 			cleanup: Vec::new(),
-			syncing: false,
 		});
 		self.persist();
-		let task = quick::run(
-			self.engine.config.config_root(),
-			steps,
-			result,
-			self.build_tx.clone(),
-			cancel_rx,
-		);
+		let root = self.engine.config.config_root();
+		let tx = self.build_tx.clone();
+		let task = async move {
+			let log_tx = tx.clone();
+			let (outcome, entries) = quick::run(
+				root,
+				steps,
+				move |line| {
+					let _ = log_tx.send(BuildEvent::Line(line));
+				},
+				cancel_rx,
+			)
+			.await;
+			// Recorded before the verdict, which is what folds them in.
+			if let Ok(mut added) = added.lock() {
+				*added = entries;
+			}
+			let _ = tx.send(match outcome {
+				QuickOutcome::Succeeded => BuildEvent::Finished(Ok(())),
+				QuickOutcome::Failed(error) => BuildEvent::Finished(Err(error)),
+				QuickOutcome::Cancelled => BuildEvent::Cancelled,
+			});
+		};
 		match self.runtime.clone().or_else(|| Handle::try_current().ok()) {
 			Some(runtime) => {
 				runtime.spawn(task);
@@ -574,10 +578,15 @@ impl Session {
 		Some(label)
 	}
 
+	/// The unsynced targets of the selected configuration.
+	fn unsynced_here(&self) -> &[Target] {
+		self.quick.unsynced_for(&self.engine.config.identity())
+	}
+
 	/// True when a target has quick-installed changes waiting for a rebuild.
 	#[must_use]
 	pub fn needs_sync(&self) -> bool {
-		!self.unsynced.is_empty()
+		!self.unsynced_here().is_empty()
 	}
 
 	/// Rebuilds the oldest unsynced target, then each one after it, so the
@@ -587,12 +596,14 @@ impl Session {
 		if self.is_building() || !self.context_available() {
 			return None;
 		}
-		let scope = *self.unsynced.first()?;
+		self.refresh_quick();
+		let Some(scope) = self.unsynced_here().first().copied() else {
+			self.sync_pending = false;
+			return None;
+		};
 		let label = sync_label(scope);
 		self.start_activation(scope, label.clone(), crate::Activation::Configuration);
-		if let Some(build) = self.build.as_mut() {
-			build.syncing = true;
-		}
+		self.sync_pending = self.is_building();
 		Some(label)
 	}
 
@@ -609,6 +620,30 @@ impl Session {
 	/// changes that are already on disk.
 	pub fn start_rebuild(&mut self, scope: Target, label: String) {
 		self.start_activation(scope, label, crate::Activation::Configuration);
+	}
+
+	/// Writes a previewed configuration migration for `scope`, re-reads the
+	/// files it changed, and rebuilds `scope`. Refused while anything is
+	/// queued or building, so the migration never races a write. Returns the
+	/// rebuild's label.
+	pub fn apply_config_migration(
+		&mut self,
+		scope: Target,
+		plan: &crate::config_migration::Plan,
+	) -> anyhow::Result<String> {
+		anyhow::ensure!(
+			self.queue.is_empty() && !self.is_building(),
+			"finish queued and running work before migrating the configuration"
+		);
+		anyhow::ensure!(
+			self.context_available(),
+			"the configuration changed since it was opened; reopen it before migrating"
+		);
+		crate::config_migration::apply(&self.engine.config, plan)?;
+		self.engine.reload()?;
+		let label = format!("Migrate configuration [{}]", scope.tag());
+		self.start_rebuild(scope, label.clone());
+		Ok(label)
 	}
 
 	/// Updates every flake input and switches the whole system onto them.
@@ -643,17 +678,9 @@ impl Session {
 		self.log.clear();
 		self.errors.clear();
 		self.progress.start(&label);
-		let syncs = match activation {
-			crate::Activation::Packages => Vec::new(),
-			crate::Activation::Configuration => vec![scope],
-			crate::Activation::Update => vec![Target::HomeManager, Target::NixosSystem],
-		};
-		let cleanup: Vec<String> = self
-			.quick_installs
-			.iter()
-			.filter(|entry| syncs.contains(&entry.scope))
-			.map(|entry| entry.element.clone())
-			.collect();
+		let syncs = quick::syncs(scope, activation);
+		self.refresh_quick();
+		let cleanup = self.quick.cleanup_for(&syncs);
 		self.build = Some(ActiveBuild {
 			scope,
 			label,
@@ -663,7 +690,6 @@ impl Session {
 			quick: None,
 			syncs,
 			cleanup: cleanup.clone(),
-			syncing: false,
 		});
 		self.persist();
 
@@ -677,7 +703,10 @@ impl Session {
 					// Once the switch has put them in the configuration's
 					// environment, the quick profile entries can go.
 					if matches!(event, BuildEvent::Finished(Ok(()))) {
-						quick::remove(&cleanup, &session_tx).await;
+						quick::remove(&cleanup, |line| {
+							let _ = session_tx.send(BuildEvent::Line(line));
+						})
+						.await;
 					}
 					if session_tx.send(event).is_err() {
 						break;
@@ -756,7 +785,7 @@ impl Session {
 				} else {
 					Outcome::Failed
 				});
-				let (label, syncing) = self.finish_build(if result.is_ok() {
+				let label = self.finish_build(if result.is_ok() {
 					telemetry::Outcome::Succeeded
 				} else {
 					telemetry::Outcome::Failed
@@ -771,7 +800,7 @@ impl Session {
 						self.engine.refresh_externals();
 						self.persist();
 						let next = self.drain();
-						let next = if next.is_none() && syncing {
+						let next = if next.is_none() && self.sync_pending {
 							self.sync()
 						} else {
 							next
@@ -785,6 +814,7 @@ impl Session {
 								.map(|failure| FailedRebuild { scope, failure })
 						});
 						self.errors.clear();
+						self.sync_pending = false;
 						self.persist();
 						BuildEnded::Failed {
 							label,
@@ -797,7 +827,8 @@ impl Session {
 			}
 			BuildEvent::Cancelled => {
 				self.progress.finish(Outcome::Cancelled);
-				let (label, _) = self.finish_build(telemetry::Outcome::Cancelled);
+				let label = self.finish_build(telemetry::Outcome::Cancelled);
+				self.sync_pending = false;
 				self.errors.clear();
 				self.persist();
 				Some(BuildEnded::Cancelled {
@@ -809,25 +840,33 @@ impl Session {
 	}
 
 	/// Ends the running build, folding in what it changed about quick
-	/// installs. Returns its label and whether it was part of a sync.
-	fn finish_build(&mut self, outcome: telemetry::Outcome) -> (String, bool) {
+	/// installs. Returns its label.
+	fn finish_build(&mut self, outcome: telemetry::Outcome) -> String {
 		let Some(build) = self.build.take() else {
-			return ("build".into(), false);
+			return "build".into();
 		};
 		if let Some(attempt) = build.attempt {
 			attempt.finish(outcome);
 		}
-		if let Some(result) = build.quick
-			&& let Ok(mut result) = result.lock()
-		{
-			self.quick_installs.append(&mut result.added);
+		let added = build
+			.quick
+			.and_then(|added| {
+				added
+					.lock()
+					.ok()
+					.map(|mut added| std::mem::take(&mut *added))
+			})
+			.unwrap_or_default();
+		let synced = outcome == telemetry::Outcome::Succeeded && !build.syncs.is_empty();
+		if !added.is_empty() || synced {
+			let mut quick = self.load_quick();
+			quick.installs.extend(added);
+			if synced {
+				quick.mark_synced(&self.engine.config.identity(), &build.syncs, &build.cleanup);
+			}
+			self.store_quick(quick);
 		}
-		if outcome == telemetry::Outcome::Succeeded {
-			self.unsynced.retain(|scope| !build.syncs.contains(scope));
-			self.quick_installs
-				.retain(|entry| !build.cleanup.contains(&entry.element));
-		}
-		(build.label, build.syncing)
+		build.label
 	}
 
 	fn push_error(&mut self, text: String) {
@@ -854,12 +893,7 @@ impl Session {
 		let Some(saved) = PersistedState::load() else {
 			return Restored::Nothing;
 		};
-		// Profile entries belong to the user whatever configuration is
-		// selected; unsynced targets only mean something for their own.
-		self.quick_installs = saved.quick_installs.clone();
-		if saved.context.as_ref() == Some(&self.engine.config.identity()) {
-			self.unsynced = saved.unsynced.clone();
-		}
+		self.refresh_quick();
 		if let Err(error) = saved.ensure_context(&self.engine.config) {
 			self.recovery_blocked = true;
 			self.last_error = Some(error.to_string());
@@ -952,10 +986,11 @@ impl Session {
 					activation: build.activation,
 				}),
 			last_error: self.last_error.clone(),
-			unsynced: self.unsynced.clone(),
-			quick_installs: self.quick_installs.clone(),
 			last_failure: self.last_failure.clone(),
 			held_back: self.held_back.clone(),
+			// Quick-install state is written on its own by whichever front-end
+			// changes it; keep what is on disk.
+			..QuickState::load().into_persisted()
 		};
 		let _ = snapshot.save();
 	}
@@ -990,7 +1025,6 @@ impl Session {
 			quick: None,
 			syncs: vec![scope],
 			cleanup: Vec::new(),
-			syncing: false,
 		});
 		self.progress.start(label);
 		cancel_rx
@@ -1069,12 +1103,20 @@ mod tests {
 	#[test]
 	fn a_failed_setup_does_not_turn_a_package_batch_into_a_system_switch() {
 		let dir = temp_dir("session-package-only");
-		let mut session = session(dir.config());
-		session.engine.nixos_manifest.mode = nixbox_nix::PackageMode::Profile;
-		session.queue.push_back(install("fd", Target::NixosSystem));
+		let config = dir.config();
+		std::fs::write(
+			config.main_file_for(Target::HomeManager),
+			"{ pkgs, ... }:\n{\n\tnixbox.packages = [ ];\n}\n",
+		)
+		.unwrap();
+		// The Home Manager profile can accept packages, but setup cannot wire
+		// its PATH into the missing NixOS configuration.
+		let mut session = session(config);
+		session.engine.home_manifest.mode = nixbox_nix::PackageMode::Profile;
+		session.queue.push_back(install("fd", Target::HomeManager));
 		session.queue.push_back(Op::SetupProfile {
-			scope: Target::NixosSystem,
-			home_inside_nixos: false,
+			scope: Target::HomeManager,
+			home_inside_nixos: true,
 		});
 		assert!(session.drain().is_some());
 		assert_eq!(
@@ -1144,11 +1186,15 @@ mod tests {
 		use nixbox_nix::nix_log::NixLog;
 
 		let dir = temp_dir("session-hold-back");
-		let mut session = session(dir.config());
-		session
-			.engine
-			.manifest_for_mut(Target::NixosSystem)
-			.add("discord");
+		let config = dir.config();
+		let path = config.main_file_for(Target::NixosSystem);
+		std::fs::write(
+			&path,
+			"{ pkgs, ... }:\n{\n\tenvironment.systemPackages = [ pkgs.discord ];\n}\n",
+		)
+		.unwrap();
+		let mut session = session(config);
+		session.engine.reload().unwrap();
 		let _cancel = session.fake_build(Target::NixosSystem, "apply 1");
 		session.on_build_event(BuildEvent::Nix(NixLog::Message {
 			level: 0,
@@ -1167,7 +1213,15 @@ mod tests {
 		assert!(!session.engine.is_tracked("discord", Target::NixosSystem));
 		assert_eq!(session.held_back.len(), 1);
 
+		let source = std::fs::read_to_string(&path).unwrap();
+		let manually_edited = source.replace(
+			"environment.systemPackages = [",
+			"environment.systemPackages = [ pkgs.ripgrep",
+		);
+		assert_ne!(source, manually_edited);
+		std::fs::write(&path, manually_edited).unwrap();
 		session.on_build_event(BuildEvent::Finished(Ok(())));
+		assert!(session.engine.is_tracked("ripgrep", Target::NixosSystem));
 		assert!(session.engine.is_tracked("discord", Target::NixosSystem));
 		assert!(session.held_back.is_empty());
 		let written =
@@ -1283,6 +1337,11 @@ mod tests {
 		let dir = temp_dir("session-quick");
 		let mut config = dir.config();
 		config.quick_install = true;
+		std::fs::write(
+			config.main_file_for(Target::NixosSystem),
+			"{ pkgs, ... }: {\n}\n",
+		)
+		.unwrap();
 		let mut session = session(config);
 		session.queue.push_back(install("fd", Target::NixosSystem));
 
@@ -1290,7 +1349,7 @@ mod tests {
 
 		assert!(label.starts_with("quick apply 1"));
 		assert!(session.engine.nixos_manifest.packages.contains("fd"));
-		assert_eq!(session.unsynced, [Target::NixosSystem]);
+		assert_eq!(session.quick.unsynced, [Target::NixosSystem]);
 		let build = session.build.as_ref().expect("quick run");
 		assert!(build.quick.is_some());
 		assert!(build.syncs.is_empty());
@@ -1301,6 +1360,11 @@ mod tests {
 		let dir = temp_dir("session-quick-mixed");
 		let mut config = dir.config();
 		config.quick_install = true;
+		std::fs::write(
+			config.main_file_for(Target::NixosSystem),
+			"{ pkgs, ... }: {\n}\n",
+		)
+		.unwrap();
 		let mut session = session(config);
 		session.queue.push_back(install("fd", Target::NixosSystem));
 		session.queue.push_back(Op::Migrate {
@@ -1310,7 +1374,7 @@ mod tests {
 
 		session.drain();
 
-		assert!(session.unsynced.is_empty());
+		assert!(session.quick.unsynced.is_empty());
 		assert!(
 			session
 				.build
@@ -1325,8 +1389,9 @@ mod tests {
 
 		let dir = temp_dir("session-sync");
 		let mut session = session(dir.config());
-		session.unsynced = vec![Target::NixosSystem, Target::HomeManager];
-		session.quick_installs = vec![
+		session.quick.context = Some(session.engine.config.identity());
+		session.quick.unsynced = vec![Target::NixosSystem, Target::HomeManager];
+		session.quick.installs = vec![
 			QuickInstall {
 				scope: Target::NixosSystem,
 				installable: "nixpkgs#fd".into(),
@@ -1342,12 +1407,12 @@ mod tests {
 		assert_eq!(session.sync().as_deref(), Some("sync nixos"));
 		let build = session.build.as_ref().expect("sync rebuild");
 		assert_eq!(build.cleanup, ["fd"]);
-		assert!(build.syncing);
+		assert!(session.sync_pending);
 
 		let ended = session.on_build_event(BuildEvent::Finished(Ok(())));
 
-		assert_eq!(session.unsynced, [Target::HomeManager]);
-		assert_eq!(session.quick_installs.len(), 1);
+		assert_eq!(session.quick.unsynced, [Target::HomeManager]);
+		assert_eq!(session.quick.installs.len(), 1);
 		assert!(matches!(
 			ended,
 			Some(BuildEnded::Succeeded { next: Some(next), .. }) if next == super::sync_label(Target::HomeManager)

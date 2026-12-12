@@ -951,8 +951,7 @@ fn draw_review(f: &mut Frame, area: Rect, app: &App) {
 				"One rebuild writes these to {}.",
 				app.session
 					.engine
-					.config
-					.settings_file_for(nixbox_config::Target::NixosSystem)
+					.integration_file_for(nixbox_config::Target::NixosSystem)
 					.display()
 			),
 			dim,
