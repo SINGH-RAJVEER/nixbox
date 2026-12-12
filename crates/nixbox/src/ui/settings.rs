@@ -355,7 +355,7 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		.into_any_element()
 }
 
-/// Features still settling in, shared with the terminal UI and `nb`.
+/// Features still settling in, shared with the terminal UI and `nixbox-cli`.
 fn experimental_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 	let quick_install = Switch::new("quick-install")
 		.checked(app.session.engine.config.quick_install)

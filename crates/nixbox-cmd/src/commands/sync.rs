@@ -1,4 +1,4 @@
-//! `nb sync` — rebuild every target whose quick-installed changes are not
+//! `nixbox-cli sync` — rebuild every target whose quick-installed changes are not
 //! active yet, the Sync system action of the GUI and TUI.
 
 use std::process::ExitCode;

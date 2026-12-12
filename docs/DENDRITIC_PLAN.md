@@ -1,6 +1,6 @@
 # Dendritic configuration support
 
-The implementation supports the layout observed in `~/.config/nixos-dendritic`: a literal `inputs.import-tree ./modules` and flake-parts' classed modules. Discovery lists named NixOS outputs and directly attached Home Manager users. `--host` and `--home-user` select among them; a unique host/user is selected automatically. `nb config inspect --json` reports discovery, selected identity, file placement, and diagnostics without writing.
+The implementation supports the layout observed in `~/.config/nixos-dendritic`: a literal `inputs.import-tree ./modules` and flake-parts' classed modules. Discovery lists named NixOS outputs and directly attached Home Manager users. `--host` and `--home-user` select among them; a unique host/user is selected automatically. `nixbox-cli config inspect --json` reports discovery, selected identity, file placement, and diagnostics without writing.
 
 ## Editable classed modules
 
@@ -10,7 +10,7 @@ NixBox resolves the binding again for every operation. Shared modules and multip
 
 ## Detection and safety
 
-Settings has a **Detect dendritic configurations** switch, enabled by default, and the CLI exposes `nb config set dendritic-detection true` or `false`. Switching reloads file placement, manifests, and output choices without moving or converting configuration files. Off uses conventional entry files and hides dendritic output choices. Changing the mode requires an idle session with no queued, saved, or staged work. A disabled mode refuses writes and rebuilds inside a detected dendritic tree, preventing conventional imports or fallback activation from targeting the wrong layout. Re-enable detection to manage that tree. The mode is part of saved recovery identity.
+Settings has a **Detect dendritic configurations** switch, enabled by default, and the CLI exposes `nixbox-cli config set dendritic-detection true` or `false`. Switching reloads file placement, manifests, and output choices without moving or converting configuration files. Off uses conventional entry files and hides dendritic output choices. Changing the mode requires an idle session with no queued, saved, or staged work. A disabled mode refuses writes and rebuilds inside a detected dendritic tree, preventing conventional imports or fallback activation from targeting the wrong layout. Re-enable detection to manage that tree. The mode is part of saved recovery identity.
 
 `nixbox-nix/src/dendritic.rs` parses the root and import-tree files with `rnix`. Discovery is read-only. Inspection reports each source file, its exported classes, and diagnostics for computed imports. It resolves literal constructor aliases, inline root definitions, extra literal root imports, and constructors containing one host-specific classed reference alongside other modules. It requires one literal tree and a statically connected host or standalone Home Manager classed module. Chained `filter`, `filterNot`, `match`, and `matchNot` predicates are evaluated with Nix against relative paths; writes target existing sources accepted by those predicates. Mapping and arbitrary computed trees are refused. Files and directories beginning with `_` are excluded. Symlinks, escaped trees, excessive depth, reserved module-name collisions, and unsupported root imports fail before automatic edits.
 
@@ -22,7 +22,7 @@ Sessions and saved recovery state bind to the canonical configuration root, host
 
 For hand-maintained flakes, input declarations go in the existing root flake. If flake-file generates the flake, NixBox looks for one existing literal `flake-file.inputs` set in the import tree. It edits that set and runs the configured `write-flake` app. Generation failure restores the source, `flake.nix`, and `flake.lock`. Existing input aliases are reused.
 
-Preview adoption of legacy managed modules with `nb config migrate-dendritic --dry-run --json`, using host and user flags if needed. Apply with `--yes`. The preview shows the existing sources that will change and the old generated files that will be removed. NixBox folds recognized package, flake, option and profile wiring into the selected module. Old flake-file input declarations fold into the existing input set. Modified generated modules, custom modules, unsupported imports and conflicts need manual placement first. An invalid or stale preview leaves the source unchanged. Applying a preview does not activate the configuration.
+Preview adoption of legacy managed modules with `nixbox-cli config migrate-dendritic --dry-run --json`, using host and user flags if needed. Apply with `--yes`. The preview shows the existing sources that will change and the old generated files that will be removed. NixBox folds recognized package, flake, option and profile wiring into the selected module. Old flake-file input declarations fold into the existing input set. Modified generated modules, custom modules, unsupported imports and conflicts need manual placement first. An invalid or stale preview leaves the source unchanged. Applying a preview does not activate the configuration.
 
 ## Existing packages
 

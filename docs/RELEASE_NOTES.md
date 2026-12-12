@@ -7,7 +7,8 @@ This file tracks the user-facing changes in each NixBox version published to cra
 - Choose tabs or spaces, the space width, and the blank-line limit for generated Nix code. New inline profile and Home Manager PATH imports follow the saved style. Package and settings edits in existing modules follow the surrounding code.
 - Keep managed packages, flake outputs, and package options in their existing configuration files. The Experimental settings section and the CLI offer a verified migration preview.
 - Added experimental Quick install, under Experimental settings, shared by the GUI, the TUI, and `nb` (`nb config set quick-install`). With it on, installing or removing a nixpkgs or flake package in any of them writes the configuration and changes your own profile with `nix profile` instead of rebuilding. **Sync system** in the GUI, `s` on the TUI Building tab, or `nb sync` rebuilds later and removes the temporary profile entries. `--rebuild` makes one `nb` command rebuild straight away. See [Quick install](QUICK_INSTALL.md).
-- [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) lists the current nightly build and its exact installation tag.
+- [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) shows the current nightly build's UTC timestamp and exact installation tag.
+- Stable flake packages use the unsuffixed names and nightly packages use the `-nightly` suffix. The CLI command and flake app are both called `nixbox-cli`.
 
 ## 0.5.1 - 2026-12-02
 

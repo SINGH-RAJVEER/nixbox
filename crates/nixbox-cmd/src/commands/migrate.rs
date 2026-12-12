@@ -1,4 +1,4 @@
-//! `nb migrate` — take over a package the user declared by hand.
+//! `nixbox-cli migrate` — take over a package the user declared by hand.
 
 use std::process::ExitCode;
 

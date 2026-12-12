@@ -1,4 +1,4 @@
-//! `nb install` — track a package, then rebuild or update the profile.
+//! `nixbox-cli install` — track a package, then rebuild or update the profile.
 
 use std::process::ExitCode;
 
