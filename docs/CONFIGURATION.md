@@ -48,8 +48,8 @@ The complete shape is:
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
 | `config_dir` | `null` | Optional configuration root. `null` uses `~/.config/nixos`; `NIXBOX_CONFIG_DIR` overrides it. |
 | `recent_searches` | `[]` | The schema can retain up to 20 non-empty package queries, newest first, with duplicates moved to the front. The current TUI neither adds queries to this field nor displays a recent-search screen. |
-| `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox scans and imports its generated Home Manager modules into. |
-| `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox scans and imports its generated NixOS modules into. |
+| `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox reads and edits for a conventional Home Manager configuration. |
+| `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox reads and edits for a conventional NixOS configuration. |
 
 NixBox saves settings immediately after selecting an input mode, theme, tab labels, close button, configuration location, target, or channel. Writers use a persistent `settings.lock` sibling to serialize updates, write formatted JSON to a private temporary file, synchronize it, and atomically replace the settings file. A linked settings file keeps its symlink; writers update and lock the resolved target. Invalid existing settings are never overwritten by a preference save.
 
@@ -63,7 +63,7 @@ GUI Settings, TUI Settings > Usage data, and `nb config set telemetry-enabled tr
 
 ## Configuration root
 
-NixBox detects the supported import-tree/flake-parts layout under this root. Named NixOS outputs and their directly attached Home Manager users are discovered from classed modules. `nixos_host` and `home_user` select a target; a unique host/user is selected automatically. Multiple hosts require an explicit host, and Home Manager writes require an explicit user when several are attached. New generated flake-parts modules live under the import-tree with a separate directory for each host/user. Existing root-level dendritic managed files retain their placement until explicit migration. `home_configuration` selects a standalone Home Manager output and clears the host selection. GUI/TUI Settings > Configuration lists discovered targets. Conventional main-file settings continue to describe conventional configurations. See [Dendritic support](DENDRITIC_PLAN.md).
+NixBox detects the supported import-tree/flake-parts layout under this root. Named NixOS outputs and their directly attached Home Manager users are discovered from classed modules. `nixos_host` and `home_user` select a target; a unique host/user is selected automatically. Multiple hosts require an explicit host, and Home Manager writes require an explicit user when several are attached. NixBox edits an existing classed module when the selected output or user owns a unique literal binding. Existing legacy files can be adopted with `nb config migrate-dendritic`. `home_configuration` selects a standalone Home Manager output and clears the host selection. GUI/TUI Settings > Configuration lists discovered targets. Conventional main-file settings continue to describe conventional configurations. See [Dendritic support](DENDRITIC_PLAN.md).
 
 The configuration root is, in order: `NIXBOX_CONFIG_DIR` when it is set, then the saved `config_dir` setting, then `$XDG_CONFIG_HOME/nixos`, normally `~/.config/nixos`. Change the saved location in GUI Settings or with `nb config set config-dir <path>`; an empty value returns to the default.
 

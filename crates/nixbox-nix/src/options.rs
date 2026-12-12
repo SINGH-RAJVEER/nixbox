@@ -172,6 +172,16 @@ pub struct OptionSet {
 
 /// Evaluates the options for `query`, giving up after `limit`.
 pub async fn fetch_options(query: &OptionQuery, limit: Duration) -> Result<OptionSet> {
+	let file = crate::SettingsFile::new(query.root.join(&query.settings_file));
+	fetch_options_from(query, &file, limit).await
+}
+
+/// Evaluate options using the scoped source that receives writes.
+pub async fn fetch_options_from(
+	query: &OptionQuery,
+	file: &crate::SettingsFile,
+	limit: Duration,
+) -> Result<OptionSet> {
 	let request = serde_json::json!({
 		"root": query.root,
 		"source": query.source.as_str(),
@@ -201,10 +211,7 @@ pub async fn fetch_options(query: &OptionQuery, limit: Duration) -> Result<Optio
 	let raw: RawSet = serde_json::from_slice(&output.stdout)
 		.with_context(|| format!("parsing options for {}", query.package))?;
 	let mut set = raw.into_set(&query.settings_file);
-	crate::settings::lock_unrecognised(
-		set.entries.iter_mut(),
-		&query.root.join(&query.settings_file),
-	);
+	file.lock_unrecognised(set.entries.iter_mut());
 	Ok(set)
 }
 

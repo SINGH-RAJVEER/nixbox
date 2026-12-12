@@ -58,6 +58,7 @@ shortcuts! {
 	ReloadOptions, "reload-options", "Reload options", "Options", ["r"];
 	CancelBuild, "cancel-build", "Cancel build", "Build", ["c"];
 	UpdateSystem, "update-system", "Update flake inputs and rebuild the system", "Build", ["u"];
+	SyncSystem, "sync-system", "Rebuild the system with quick-installed changes", "Build", ["s"];
 	ApplyQueue, "apply-queue", "Apply queued operations", "Queue", ["ctrl-enter"];
 	DropQueued, "drop-queued", "Drop selected queued operation", "Queue", ["delete"];
 	Review, "review", "Refresh review", "Version control", ["r"];
@@ -509,10 +510,15 @@ impl NixboxApp {
 			Back => true,
 			NextResult | PreviousResult | Activate => {
 				normal
-					&& !other_input && matches!(
-					self.page,
-					Page::Packages | Page::Flakes | Page::Installed | Page::Options | Page::Queue
-				)
+					&& !other_input
+					&& matches!(
+						self.page,
+						Page::Packages
+							| Page::Flakes
+							| Page::Installed
+							| Page::Options
+							| Page::Queue
+					)
 			}
 			Remove | Migrate | MigrateAcross | MigrateAll => {
 				!other_input && self.page == Page::Installed && self.keyboard.mode != Mode::Visual
@@ -521,6 +527,7 @@ impl NixboxApp {
 				!other_input && normal && self.page == Page::Options
 			}
 			CancelBuild | UpdateSystem => self.page == Page::Build,
+			SyncSystem => matches!(self.page, Page::Build | Page::Queue),
 			ApplyQueue | DropQueued => self.page == Page::Queue,
 			Review | EditMessage | Push | CreateRemote | InitGit | InitJj | ToggleBookmark
 			| ToggleStatus | PanLeft | PanRight => !other_input && self.page == Page::VersionControl,
@@ -622,6 +629,7 @@ impl NixboxApp {
 			ReloadOptions => self.reload_options(cx),
 			CancelBuild => self.cancel_build(cx),
 			UpdateSystem => self.update_system(window, cx),
+			SyncSystem => self.sync_system(window, cx),
 			ApplyQueue => self.apply_queue(cx),
 			DropQueued => self.dequeue(self.keyboard.selected, cx),
 			Review => self.refresh_repository(window, cx),

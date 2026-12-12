@@ -959,6 +959,26 @@ impl NixboxApp {
 		}
 	}
 
+	/// Rebuilds every target whose quick-installed changes are not yet
+	/// active.
+	pub fn sync_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.repository_blocks_mutation(cx) {
+			return;
+		}
+		if !self.session.needs_sync() {
+			self.set_status("The system already matches the configuration.", cx);
+			return;
+		}
+		match self.session.sync() {
+			Some(label) => {
+				window.push_notification(Notification::info(format!("Started: {label}")), cx);
+				self.set_page(Page::Build, window, cx);
+				self.set_status(format!("{label}..."), cx);
+			}
+			None => self.set_status("Wait for the running rebuild before syncing.", cx),
+		}
+	}
+
 	pub fn cancel_build(&mut self, cx: &mut Context<Self>) {
 		if self.session.cancel_build() {
 			self.set_status("Cancelling the rebuild...", cx);
@@ -1117,6 +1137,13 @@ impl NixboxApp {
 		self.session.engine.config.close_button = shown;
 		let state = if shown { "shown" } else { "hidden" };
 		self.save_config(format!("Close button {state}."), cx);
+	}
+
+	/// Takes effect for the next batch the queue writes.
+	pub fn set_quick_install(&mut self, enabled: bool, cx: &mut Context<Self>) {
+		self.session.engine.config.quick_install = enabled;
+		let state = if enabled { "on" } else { "off" };
+		self.save_config(format!("Quick install {state}."), cx);
 	}
 
 	pub fn set_dendritic_detection(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1842,7 +1869,8 @@ mod tests {
 			assert!(
 				(close.right() - px(1172.)).abs() < px(1.)
 					&& ((close.top() + close.bottom()) / 2. - (first.top() + first.bottom()) / 2.)
-						.abs() < px(1.),
+						.abs()
+						< px(1.),
 				"The close button sits at the right, vertically centered with the tabs: {close:?}"
 			);
 			app.update(cx, |app, cx| {

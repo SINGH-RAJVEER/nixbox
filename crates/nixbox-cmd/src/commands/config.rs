@@ -16,7 +16,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 16] = [
 	"channel",
 	"target",
 	"theme",
@@ -24,6 +24,7 @@ const KEYS: [&str; 15] = [
 	"tab-labels",
 	"close-button",
 	"dendritic-detection",
+	"quick-install",
 	"config-migration",
 	"telemetry-enabled",
 	"config-dir",
@@ -36,9 +37,7 @@ const KEYS: [&str; 15] = [
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
-	/// Map the target's main file and move its declarations into nixbox's
-	/// modules. Values nixbox cannot express move verbatim into a custom
-	/// module the main file imports. Experimental: needs `config-migration`.
+	/// Preview or apply adoption of legacy modules into the existing configuration.
 	Migrate {
 		/// Show the plan without writing anything.
 		#[arg(long)]
@@ -59,8 +58,8 @@ pub enum Action {
 		dry_run: bool,
 		#[arg(long)]
 		yes: bool,
-		/// Also move existing root-level flake-parts files into the tree.
-		#[arg(long)]
+		/// Compatibility alias for adopting root-level files in place.
+		#[arg(long, hide = true)]
 		relocate: bool,
 	},
 	/// Inspect detected targets, diagnostics, and managed-file placement without writing.
@@ -180,6 +179,7 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"tab-labels": config.tab_labels.name(),
 				"close-button": config.close_button,
 				"dendritic-detection": config.dendritic_detection,
+				"quick-install": config.quick_install,
 				"config-migration": config.config_migration,
 				"telemetry-enabled": config.telemetry.enabled,
 				"config-dir": config.config_dir,
@@ -253,6 +253,13 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 				_ => bail!("dendritic-detection must be true or false"),
 			};
 		}
+		"quick-install" => {
+			config.quick_install = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("quick-install must be true or false"),
+			};
+		}
 		"config-migration" => {
 			config.config_migration = match value {
 				"true" => true,
@@ -301,6 +308,7 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"tab-labels" => config.tab_labels.name().to_string(),
 		"close-button" => config.close_button.to_string(),
 		"dendritic-detection" => config.dendritic_detection.to_string(),
+		"quick-install" => config.quick_install.to_string(),
 		"config-migration" => config.config_migration.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
 		"config-dir" => path_value(config.config_dir.as_ref()),
@@ -350,10 +358,39 @@ fn inspect(global: &GlobalArgs) -> Result<ExitCode> {
 	} else {
 		None
 	};
-	let files: Vec<_> = selected.as_ref().map(|config| [nixbox_config::Target::NixosSystem, nixbox_config::Target::HomeManager].into_iter().map(|target| {
-		let path = config.managed_file_for(target);
-		json!({ "target": target_name(target), "path": path, "exists": path.exists(), "placement": if path.parent() == Some(root.as_path()) { "root import" } else { "import-tree" }, "available": match target { nixbox_config::Target::NixosSystem => config.home_configuration.is_none(), nixbox_config::Target::HomeManager => config.home_configuration.is_some() || config.native_modules_dir.is_none() || config.home_user.is_some() } })
-	}).collect()).unwrap_or_default();
+	let mut files = Vec::new();
+	if let Some(config) = &selected {
+		for target in [Target::NixosSystem, Target::HomeManager] {
+			let selected = match target {
+				Target::NixosSystem => config.home_configuration.is_none(),
+				Target::HomeManager => {
+					config.home_configuration.is_some()
+						|| config.native_modules_dir.is_none()
+						|| config.home_user.is_some()
+				}
+			};
+			match nixbox_core::configurations::package_file(config, target) {
+				Ok(file) => {
+					let path = file.path();
+					let placement = if config.native_modules_dir.is_none() {
+						"main file"
+					} else if file.is_inline() {
+						"classed module"
+					} else {
+						"legacy module"
+					};
+					files.push(json!({
+						"target": target_name(target),
+						"path": path,
+						"exists": path.exists(),
+						"placement": placement,
+						"available": selected && path.is_file(),
+					}));
+				}
+				Err(error) => diagnostics.push(error.to_string()),
+			}
+		}
+	}
 	let report = json!({ "layout": layout, "root": root, "discovery": discovered, "selected": selected.as_ref().map(Config::identity), "managed_files": files, "diagnostics": diagnostics, "writes": false });
 	if global.json {
 		println!("{}", serde_json::to_string_pretty(&report)?);

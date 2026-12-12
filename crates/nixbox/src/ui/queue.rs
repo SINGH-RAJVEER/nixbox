@@ -2,7 +2,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
 	AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
 	StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
@@ -21,12 +21,23 @@ pub fn render_queue(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElem
 			.on_click(cx.listener(|this, _, _, cx| this.apply_queue(cx)))
 			.into_any_element()
 	});
-	let header = page_header(
-		"Queue",
-		"Changes for one target are written and rebuilt together; the other target waits its turn.",
-		apply,
-		cx,
-	);
+	let action = if !building && app.session.needs_sync() {
+		Some(
+			h_flex()
+				.gap_2()
+				.children(apply)
+				.child(super::build::sync_button(cx))
+				.into_any_element(),
+		)
+	} else {
+		apply
+	};
+	let subtitle = if app.session.needs_sync() {
+		"Quick-installed packages are in your profile and the configuration; Sync system rebuilds it."
+	} else {
+		"Changes for one target are written and rebuilt together; the other target waits its turn."
+	};
+	let header = page_header("Queue", subtitle, action, cx);
 
 	let running = app.session.build_label().map(|label| {
 		row(cx)

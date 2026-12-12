@@ -12,6 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 mod generated;
+pub(crate) use generated::plan_legacy_adoption;
 
 /// Adds `github:<repo>` to the root flake's inputs, or finds the input that
 /// already points at it, and returns the attribute name to reference it by

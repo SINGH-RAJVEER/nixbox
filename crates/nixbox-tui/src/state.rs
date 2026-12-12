@@ -83,6 +83,7 @@ mod tests {
 				activation: nixbox_core::Activation::Packages,
 			}),
 			last_error: Some("install foo [hm]: nonzero exit".into()),
+			..PersistedState::default()
 		};
 
 		let json = serde_json::to_string(&state).expect("serialize");

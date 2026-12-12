@@ -13,7 +13,7 @@ use crate::nav::{
 use crate::ops::{
 	cancel_build, confirm_flake_choice, install_selected, install_selected_flake, migrate_all,
 	migrate_selected, migrate_selected_across, schedule_flake_details, schedule_flake_search,
-	schedule_search, uninstall_selected, update_system,
+	schedule_search, sync_system, uninstall_selected, update_system,
 };
 use crate::options::{
 	handle_panel_key, on_build_ended, on_options_failed, on_options_loaded, open_options_panel,
@@ -173,6 +173,7 @@ async fn handle_key_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: CtEven
 			match key.code {
 				KeyCode::Char('c') => cancel_build(app),
 				KeyCode::Char('u') => update_system(app),
+				KeyCode::Char('s') => sync_system(app),
 				_ => {}
 			}
 		}
@@ -289,7 +290,7 @@ const OPEN_MIGRATION_ROW: usize = 1;
 
 fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 	match page {
-		SettingsPage::Main => 8,
+		SettingsPage::Main => 9,
 		SettingsPage::Experimental => {
 			if app.session.engine.config.config_migration {
 				2
@@ -317,6 +318,10 @@ fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 
 fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	if app.settings_page == SettingsPage::Main {
+		if app.settings_cursor == QUICK_INSTALL_ROW {
+			toggle_quick_install(app);
+			return;
+		}
 		app.settings_page = match app.settings_cursor {
 			0 => SettingsPage::InputMode,
 			1 => SettingsPage::Theme,
@@ -324,7 +329,7 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 			3 => SettingsPage::Channel,
 			4 => SettingsPage::Telemetry,
 			5 => SettingsPage::Configurations,
-			6 => SettingsPage::Experimental,
+			7 => SettingsPage::Experimental,
 			_ => SettingsPage::Shortcuts,
 		};
 		app.settings_cursor = match app.settings_page {
@@ -479,6 +484,22 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	app.settings_cursor = settings_main_index(page);
 }
 
+/// The Settings row that switches quick installs on and off in place.
+const QUICK_INSTALL_ROW: usize = 6;
+
+fn toggle_quick_install(app: &mut App) {
+	let config = &mut app.session.engine.config;
+	config.quick_install = !config.quick_install;
+	app.status = match config.save() {
+		Ok(()) if config.quick_install => {
+			"Quick install on: packages go to your profile; s on the Build tab syncs the system."
+				.into()
+		}
+		Ok(()) => "Quick install off.".into(),
+		Err(error) => format!("Saving settings failed: {error}"),
+	};
+}
+
 fn toggle_config_migration(app: &mut App) {
 	let config = &mut app.session.engine.config;
 	let enabled = !config.config_migration;
@@ -528,8 +549,8 @@ fn settings_main_index(page: SettingsPage) -> usize {
 		SettingsPage::Channel => 3,
 		SettingsPage::Telemetry | SettingsPage::TelemetryPreview => 4,
 		SettingsPage::Configurations => 5,
-		SettingsPage::Experimental | SettingsPage::Migration => 6,
-		SettingsPage::Shortcuts => 7,
+		SettingsPage::Experimental | SettingsPage::Migration => 7,
+		SettingsPage::Shortcuts => 8,
 	}
 }
 
@@ -1056,8 +1077,8 @@ mod tests {
 		];
 
 		for (index, page) in pages.into_iter().enumerate().chain([
-			(6, SettingsPage::Experimental),
-			(7, SettingsPage::Shortcuts),
+			(7, SettingsPage::Experimental),
+			(8, SettingsPage::Shortcuts),
 		]) {
 			app.settings_page = SettingsPage::Main;
 			app.settings_cursor = index;

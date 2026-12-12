@@ -197,7 +197,7 @@ NixBox treats every top-level line of that exact shape as an option it can edit,
 
 ## Dendritic layouts and imports
 
-For the supported dendritic layout, package files are flake-parts modules attached to the selected host/user. New files live under `<tree>/nixbox/hosts/<hex-host>/`, with Home Manager files in its `users/<hex-user>/` directory. Names use UTF-8 hexadecimal encoding to keep paths stable and prevent traversal. The import-tree loads these files without changing the root import expression. Existing root-level dendritic managed files retain their explicit imports and placement. Inputs are captured in the outer module. Settings and profile integration use the same attachment mechanism. Handwritten feature modules are scanned by class. Dedicated lines owned exclusively by the selected configuration can be migrated; shared or computed declarations remain read-only. Conventional files require `config migrate-dendritic`, which previews conversion and preserves custom configuration declarations in a separate feature module. See [Dendritic support](DENDRITIC_PLAN.md) for the supported shape, limitations, and VM workflow.
+For dendritic configurations, NixBox edits the existing classed module of the selected output or user. Shared and computed modules are read-only until there is a unique literal module to edit. Input declarations live in the root flake or in its existing flake-file input set. Preview legacy adoption with `nb config migrate-dendritic --dry-run --json`. See [Dendritic support](DENDRITIC_PLAN.md).
 
 Conventional profile setup and Home Manager PATH wiring append marked inline imports to the appropriate existing files. Repeating setup keeps the existing entries.
 
