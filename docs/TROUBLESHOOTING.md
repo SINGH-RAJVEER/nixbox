@@ -162,7 +162,7 @@ printf '%s\n' "$USER"
 
 If Home Manager is intentionally integrated into `nixosConfigurations`, the fallback is correct.
 
-## A managed file exists but the rebuild cannot see it
+## A changed file exists but the rebuild cannot see it
 
 Git-backed flakes ignore untracked paths. NixBox runs `git add --intent-to-add` for changed generated and entry files, but that can fail if Git is missing, permissions block the index, or the path is outside the discovered work tree.
 
@@ -170,24 +170,25 @@ Inspect the target repository and add the file explicitly:
 
 ```sh
 git -C ~/.config/nixos status --short
-git -C ~/.config/nixos add --intent-to-add -- nixbox-home-packages.nix
+git -C ~/.config/nixos add --intent-to-add -- home.nix
 ```
 
-Use the correct generated filename and configuration root for the active target.
+Use the correct filename and configuration root for the active target.
 
-## NixBox could not add the generated import
+## NixBox cannot edit the main file
 
-The generated module remains on disk, but the main entry file was missing or its structure did not match the text editor. Add the import manually:
+NixBox adds packages, flake outputs and options to the target's main file, so the file must exist; NixBox reports an error rather than creating it. It also refuses a package list that is not written as a plain list, such as `home.packages = lib.mkAfter [ ... ];`, because a second binding would not evaluate. Rewrite it as `home.packages = [ ... ];`, or keep managing that list by hand:
 
 ```nix
+{ pkgs, ... }:
 {
-	imports = [
-		./nixbox-home-packages.nix
+	home.packages = [
+		pkgs.fd
 	];
 }
 ```
 
-Use `nixbox-system-packages.nix` for the NixOS target. Flake outputs share these package files.
+The NixOS target uses `environment.systemPackages` the same way.
 
 ## An external package is marked inline and cannot migrate
 

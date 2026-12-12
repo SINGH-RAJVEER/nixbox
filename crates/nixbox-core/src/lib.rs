@@ -7,11 +7,13 @@
 //! through rebuilds for the interactive front-ends; front-ends own
 //! presentation, not policy.
 
+pub mod config_migration;
 pub mod configurations;
 mod dendritic_ops;
 pub mod engine;
 pub mod flakes;
 pub mod hardware;
+pub mod legacy;
 pub mod op;
 pub mod options;
 pub mod profile;
@@ -125,6 +127,22 @@ pub(crate) mod tests {
 			previous_config,
 			previous_settings,
 			_guard: guard,
+		}
+	}
+
+	/// Writes an empty module for each target that has no main file yet,
+	/// since nixbox adds packages to the main file rather than creating one.
+	pub(crate) fn main_files(config: &Config) {
+		for target in [
+			nixbox_config::Target::HomeManager,
+			nixbox_config::Target::NixosSystem,
+		] {
+			let path = config.main_file_for(target);
+			if !path.exists() {
+				std::fs::create_dir_all(path.parent().expect("main file directory"))
+					.expect("create main file directory");
+				std::fs::write(&path, "{ pkgs, ... }:\n{\n}\n").expect("write main file");
+			}
 		}
 	}
 

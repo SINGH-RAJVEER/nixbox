@@ -1,5 +1,6 @@
 mod app;
 mod handlers;
+mod migration;
 mod nav;
 mod nixos;
 mod ops;

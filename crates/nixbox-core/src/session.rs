@@ -336,6 +336,30 @@ impl Session {
 		self.start_activation(scope, label, crate::Activation::Configuration);
 	}
 
+	/// Writes a previewed configuration migration for `scope`, re-reads the
+	/// files it changed, and rebuilds `scope`. Refused while anything is
+	/// queued or building, so the migration never races a write. Returns the
+	/// rebuild's label.
+	pub fn apply_config_migration(
+		&mut self,
+		scope: Target,
+		plan: &crate::config_migration::Plan,
+	) -> anyhow::Result<String> {
+		anyhow::ensure!(
+			self.queue.is_empty() && !self.is_building(),
+			"finish queued and running work before migrating the configuration"
+		);
+		anyhow::ensure!(
+			self.context_available(),
+			"the configuration changed since it was opened; reopen it before migrating"
+		);
+		crate::config_migration::apply(&self.engine.config, plan)?;
+		self.engine.reload()?;
+		let label = format!("Migrate configuration [{}]", scope.tag());
+		self.start_rebuild(scope, label.clone());
+		Ok(label)
+	}
+
 	/// Updates every flake input and switches the whole system onto them.
 	/// Queued ops stay queued and run once it ends. Returns the label, or
 	/// `None` while another rebuild is running.
@@ -707,12 +731,20 @@ mod tests {
 	#[test]
 	fn a_failed_setup_does_not_turn_a_package_batch_into_a_system_switch() {
 		let dir = temp_dir("session-package-only");
-		let mut session = session(dir.config());
-		session.engine.nixos_manifest.mode = nixbox_nix::PackageMode::Profile;
-		session.queue.push_back(install("fd", Target::NixosSystem));
+		let config = dir.config();
+		std::fs::write(
+			config.main_file_for(Target::HomeManager),
+			"{ pkgs, ... }:\n{\n\tnixbox.packages = [ ];\n}\n",
+		)
+		.unwrap();
+		// The Home Manager profile can accept packages, but setup cannot wire
+		// its PATH into the missing NixOS configuration.
+		let mut session = session(config);
+		session.engine.home_manifest.mode = nixbox_nix::PackageMode::Profile;
+		session.queue.push_back(install("fd", Target::HomeManager));
 		session.queue.push_back(Op::SetupProfile {
-			scope: Target::NixosSystem,
-			home_inside_nixos: false,
+			scope: Target::HomeManager,
+			home_inside_nixos: true,
 		});
 		assert!(session.drain().is_some());
 		assert_eq!(

@@ -16,7 +16,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 14] = [
+const KEYS: [&str; 15] = [
 	"channel",
 	"target",
 	"theme",
@@ -24,6 +24,7 @@ const KEYS: [&str; 14] = [
 	"tab-labels",
 	"close-button",
 	"dendritic-detection",
+	"config-migration",
 	"telemetry-enabled",
 	"config-dir",
 	"home-manager-main-file",
@@ -35,6 +36,23 @@ const KEYS: [&str; 14] = [
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
+	/// Map the target's main file and move its declarations into nixbox's
+	/// modules. Values nixbox cannot express move verbatim into a custom
+	/// module the main file imports. Experimental: needs `config-migration`.
+	Migrate {
+		/// Show the plan without writing anything.
+		#[arg(long)]
+		dry_run: bool,
+		/// Verify and write the planned files.
+		#[arg(long)]
+		yes: bool,
+		/// Skip evaluating option types during preview.
+		#[arg(long)]
+		no_eval: bool,
+		/// Compare evaluations on scratch copies during preview too.
+		#[arg(long)]
+		verify: bool,
+	},
 	/// Preview or apply conversion of owned modules into native flake-parts files.
 	MigrateDendritic {
 		#[arg(long)]
@@ -65,8 +83,25 @@ pub enum Action {
 	},
 }
 
-pub fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
+pub async fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 	match action {
+		Action::Migrate {
+			dry_run,
+			yes,
+			no_eval,
+			verify,
+		} => {
+			crate::commands::config_migrate::run(
+				&crate::commands::config_migrate::Options {
+					dry_run: *dry_run,
+					yes: *yes,
+					no_eval: *no_eval,
+					verify: *verify,
+				},
+				global,
+			)
+			.await
+		}
 		Action::MigrateDendritic {
 			dry_run,
 			yes,
@@ -145,6 +180,7 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"tab-labels": config.tab_labels.name(),
 				"close-button": config.close_button,
 				"dendritic-detection": config.dendritic_detection,
+				"config-migration": config.config_migration,
 				"telemetry-enabled": config.telemetry.enabled,
 				"config-dir": config.config_dir,
 				"home-manager-main-file": config.home_manager_main_file,
@@ -217,6 +253,13 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 				_ => bail!("dendritic-detection must be true or false"),
 			};
 		}
+		"config-migration" => {
+			config.config_migration = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("config-migration must be true or false"),
+			};
+		}
 		"config-dir" => {
 			config.config_dir = parse_path(value);
 			config.nixos_host = None;
@@ -258,6 +301,7 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"tab-labels" => config.tab_labels.name().to_string(),
 		"close-button" => config.close_button.to_string(),
 		"dendritic-detection" => config.dendritic_detection.to_string(),
+		"config-migration" => config.config_migration.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
 		"config-dir" => path_value(config.config_dir.as_ref()),
 		"home-manager-main-file" => path_value(config.home_manager_main_file.as_ref()),

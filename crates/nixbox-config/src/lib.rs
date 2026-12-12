@@ -142,6 +142,9 @@ pub struct Config {
 	/// Discover native flake-parts modules instead of conventional entry files.
 	#[serde(default = "default_dendritic_detection")]
 	pub dendritic_detection: bool,
+	/// Enable the experimental configuration migration preview.
+	#[serde(default)]
+	pub config_migration: bool,
 	/// Desktop keyboard overrides. Missing actions use their defaults; empty lists disable them.
 	#[serde(default)]
 	pub gui_shortcuts: BTreeMap<String, Vec<String>>,
@@ -214,6 +217,7 @@ impl Default for Config {
 			tab_labels: TabLabels::default(),
 			close_button: default_close_button(),
 			dendritic_detection: default_dendritic_detection(),
+			config_migration: false,
 			gui_shortcuts: BTreeMap::new(),
 			telemetry: TelemetrySettings::default(),
 			recent_searches: Vec::new(),
@@ -276,8 +280,19 @@ impl Config {
 		self.managed_file_for(self.target)
 	}
 
-	/// Returns the managed packages file for an arbitrary target.
+	/// Returns the file that holds `target`'s packages. In a conventional
+	/// configuration that is the user's own main file; a dendritic layout
+	/// keeps them in a generated module.
 	pub fn managed_file_for(&self, target: Target) -> PathBuf {
+		if self.native_modules_dir.is_none() {
+			return self.main_file_for(target);
+		}
+		self.legacy_managed_file_for(target)
+	}
+
+	/// The generated package module older releases wrote at the
+	/// configuration root, and dendritic layouts still use.
+	pub fn legacy_managed_file_for(&self, target: Target) -> PathBuf {
 		match target {
 			Target::HomeManager => self
 				.generated_dir_for(target)
@@ -331,8 +346,19 @@ impl Config {
 		}
 	}
 
-	/// Returns the generated module that sets package options for `target`.
+	/// Returns the file nixbox writes `target`'s package options into: the
+	/// main file in a conventional configuration, a generated module in a
+	/// dendritic layout.
 	pub fn settings_file_for(&self, target: Target) -> PathBuf {
+		if self.native_modules_dir.is_none() {
+			return self.main_file_for(target);
+		}
+		self.legacy_settings_file_for(target)
+	}
+
+	/// The generated settings module older releases wrote, and dendritic
+	/// layouts still use.
+	pub fn legacy_settings_file_for(&self, target: Target) -> PathBuf {
 		match target {
 			Target::HomeManager => self
 				.generated_dir_for(target)
@@ -340,6 +366,15 @@ impl Config {
 			Target::NixosSystem => self
 				.generated_dir_for(target)
 				.join("nixbox-system-settings.nix"),
+		}
+	}
+
+	/// Returns the module that declares the independent package profile for
+	/// a target whose packages live in its main file.
+	pub fn profile_module_for(&self, target: Target) -> PathBuf {
+		match target {
+			Target::HomeManager => self.config_root().join("nixbox-home-profile.nix"),
+			Target::NixosSystem => self.config_root().join("nixbox-system-profile.nix"),
 		}
 	}
 

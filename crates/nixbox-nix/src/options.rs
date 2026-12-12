@@ -34,7 +34,7 @@ pub enum OptionSource {
 }
 
 impl OptionSource {
-	fn as_str(self) -> &'static str {
+	pub(crate) fn as_str(self) -> &'static str {
 		match self {
 			OptionSource::Nixos => "nixos",
 			OptionSource::Home => "home",
@@ -200,7 +200,12 @@ pub async fn fetch_options(query: &OptionQuery, limit: Duration) -> Result<Optio
 	}
 	let raw: RawSet = serde_json::from_slice(&output.stdout)
 		.with_context(|| format!("parsing options for {}", query.package))?;
-	Ok(raw.into_set(&query.settings_file))
+	let mut set = raw.into_set(&query.settings_file);
+	crate::settings::lock_unrecognised(
+		set.entries.iter_mut(),
+		&query.root.join(&query.settings_file),
+	);
+	Ok(set)
 }
 
 /// Namespaces to try before searching by package: `programs.<name>` and
@@ -265,13 +270,13 @@ struct RawOption {
 /// A value `options.nix` evaluated under `tryEval`.
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum Attempt<T> {
+pub(crate) enum Attempt<T> {
 	Ok { ok: T },
 	Failed {},
 }
 
 impl<T> Attempt<T> {
-	fn ok(self) -> Option<T> {
+	pub(crate) fn ok(self) -> Option<T> {
 		match self {
 			Attempt::Ok { ok } => Some(ok),
 			Attempt::Failed {} => None,

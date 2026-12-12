@@ -41,6 +41,7 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 	let privacy = privacy_section(app, cx);
 	let terminal_apps = super::terminal_apps::render(cx);
 	let shortcuts = keyboard_section(cx);
+	let experimental = experimental_section(app, cx);
 	v_flex()
 		.size_full()
 		.child(page_header(
@@ -62,7 +63,8 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 				.child(window)
 				.child(privacy)
 				.child(terminal_apps)
-				.child(shortcuts),
+				.child(shortcuts)
+				.child(experimental),
 		)
 		.into_any_element()
 }
@@ -350,6 +352,31 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 }
 
 /// The entry point to the shortcut editor subpage.
+/// Features still settling in, shared with the terminal UI and `nb`.
+fn experimental_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
+	let migration = Switch::new("config-migration")
+		.checked(app.session.engine.config.config_migration)
+		.on_click(cx.listener(|this, enabled: &bool, _, cx| {
+			this.set_config_migration(*enabled, cx);
+		}));
+	section(
+		"Experimental",
+		"May change or go away. Shared with the terminal UI and the command line.",
+		false,
+		cx,
+	)
+	.child(setting(
+		"Configuration migration",
+		"Preview how NixBox would reorganize the selected configuration.",
+		migration,
+		cx,
+	))
+	.when(app.session.engine.config.config_migration, |section| {
+		section.child(crate::migration::render(app, cx))
+	})
+	.into_any_element()
+}
+
 fn keyboard_section(cx: &mut Context<NixboxApp>) -> AnyElement {
 	let open = Button::new("open-shortcuts")
 		.small()
