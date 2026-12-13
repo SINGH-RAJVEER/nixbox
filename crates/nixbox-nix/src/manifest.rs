@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use nixbox_config::NixFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::wiring::attr_name;
@@ -193,6 +194,7 @@ impl Manifest {
 
 pub struct ManagedFile {
 	path: PathBuf,
+	format: NixFormat,
 	home: Option<bool>,
 	module: Option<crate::dendritic::EditableModule>,
 }
@@ -201,6 +203,7 @@ impl ManagedFile {
 	pub fn new(path: impl Into<PathBuf>) -> Self {
 		Self {
 			path: path.into(),
+			format: NixFormat::default(),
 			home: None,
 			module: None,
 		}
@@ -215,9 +218,17 @@ impl ManagedFile {
 		self
 	}
 
+	/// Formats generated output in `format`.
+	#[must_use]
+	pub fn with_format(mut self, format: NixFormat) -> Self {
+		self.format = format;
+		self
+	}
+
 	pub fn in_module(module: crate::dendritic::EditableModule, home: bool) -> Self {
 		Self {
 			path: module.path().to_path_buf(),
+			format: NixFormat::default(),
 			home: Some(home),
 			module: Some(module),
 		}
@@ -256,11 +267,11 @@ impl ManagedFile {
 	pub fn write_home_manager(&self, manifest: &Manifest) -> Result<()> {
 		if let Some(module) = &self.module {
 			return module.edit(false, |doc| {
-				crate::inline::edit_packages(doc, true, manifest)
+				crate::inline::edit_packages(doc, true, manifest, &self.format)
 			});
 		}
 		if self.is_inline() {
-			return crate::inline::write_packages(&self.path, true, manifest);
+			return crate::inline::write_packages(&self.path, true, manifest, &self.format);
 		}
 		self.write(render_home_manager(
 			manifest,
@@ -271,11 +282,11 @@ impl ManagedFile {
 	pub fn write_nixos(&self, manifest: &Manifest) -> Result<()> {
 		if let Some(module) = &self.module {
 			return module.edit(false, |doc| {
-				crate::inline::edit_packages(doc, false, manifest)
+				crate::inline::edit_packages(doc, false, manifest, &self.format)
 			});
 		}
 		if self.is_inline() {
-			return crate::inline::write_packages(&self.path, false, manifest);
+			return crate::inline::write_packages(&self.path, false, manifest, &self.format);
 		}
 		self.write(render_nixos(
 			manifest,
@@ -284,13 +295,14 @@ impl ManagedFile {
 	}
 
 	fn write(&self, content: String) -> Result<()> {
-		crate::dendritic::write(&self.path, content)
+		crate::dendritic::write(&self.path, content, &self.format)
 			.with_context(|| format!("writing {}", self.path.display()))
 	}
 }
 
 pub struct ManagedFlakeFile {
 	path: PathBuf,
+	format: NixFormat,
 	home: Option<bool>,
 	module: Option<crate::dendritic::EditableModule>,
 }
@@ -299,6 +311,7 @@ impl ManagedFlakeFile {
 	pub fn new(path: impl Into<PathBuf>) -> Self {
 		Self {
 			path: path.into(),
+			format: NixFormat::default(),
 			home: None,
 			module: None,
 		}
@@ -311,9 +324,17 @@ impl ManagedFlakeFile {
 		self
 	}
 
+	/// Formats generated output in `format`.
+	#[must_use]
+	pub fn with_format(mut self, format: NixFormat) -> Self {
+		self.format = format;
+		self
+	}
+
 	pub fn in_module(module: crate::dendritic::EditableModule, home: bool) -> Self {
 		Self {
 			path: module.path().to_path_buf(),
+			format: NixFormat::default(),
 			home: Some(home),
 			module: Some(module),
 		}
@@ -358,7 +379,7 @@ impl ManagedFlakeFile {
 		if self.is_inline() {
 			return crate::inline::write_flakes(&self.path, true, manifest, mode);
 		}
-		let managed = ManagedFile::new(&self.path);
+		let managed = ManagedFile::new(&self.path).with_format(self.format);
 		let mut packages = managed.load()?;
 		packages.mode = mode;
 		managed.write(render_home_manager(&packages, manifest))
@@ -373,7 +394,7 @@ impl ManagedFlakeFile {
 		if self.is_inline() {
 			return crate::inline::write_flakes(&self.path, false, manifest, mode);
 		}
-		let managed = ManagedFile::new(&self.path);
+		let managed = ManagedFile::new(&self.path).with_format(self.format);
 		let mut packages = managed.load()?;
 		packages.mode = mode;
 		managed.write(render_nixos(&packages, manifest))
@@ -758,11 +779,11 @@ pub fn remove_import(main_file: &Path, module: &Path) -> Result<bool> {
 /// Writes the NixOS-side module that puts the Home Manager profile on PATH
 /// when Home Manager runs inside NixOS. `enabled: false` leaves an empty
 /// module, so a torn-down profile drops off PATH while the import stays valid.
-pub fn write_home_integration(path: &Path, enabled: bool) -> Result<()> {
+pub fn write_home_integration(path: &Path, enabled: bool, format: &NixFormat) -> Result<()> {
 	if let Some(parent) = path.parent() {
 		fs::create_dir_all(parent)?;
 	}
-	crate::dendritic::write(path, rendered_home_integration(enabled))
+	crate::dendritic::write(path, rendered_home_integration(enabled), format)
 }
 
 pub(crate) fn rendered_home_integration(enabled: bool) -> String {
@@ -888,15 +909,14 @@ fn insert_into_imports_list(raw: &str, import_str: &str) -> Option<String> {
 	let rest = &raw[after_bracket..];
 
 	// Detect multi-line vs single-line list.
-	let multiline = rest
-		.chars()
-		.take_while(|c| c.is_whitespace() && *c != '\n')
-		.count()
-		< rest.len()
-		&& rest
-			.chars()
-			.take_while(|c| c.is_whitespace())
-			.any(|c| c == '\n');
+	let multiline =
+		rest.chars()
+			.take_while(|c| c.is_whitespace() && *c != '\n')
+			.count() < rest.len()
+			&& rest
+				.chars()
+				.take_while(|c| c.is_whitespace())
+				.any(|c| c == '\n');
 
 	let mut out = String::with_capacity(raw.len() + import_str.len() + 8);
 	out.push_str(&raw[..after_bracket]);
@@ -1106,20 +1126,78 @@ mod tests {
 	}
 
 	#[test]
+	fn the_default_format_leaves_every_rendered_module_unchanged() {
+		let mut flakes = FlakeManifest::default();
+		flakes.add("owner/repo".into(), "homeManagerModules.default".into());
+		flakes.add_package("owner/repo".into(), "tool".into());
+		for mode in [PackageMode::Configuration, PackageMode::Profile] {
+			let mut m = Manifest {
+				mode,
+				..Manifest::default()
+			};
+			m.add("fd");
+			for home in [true, false] {
+				for flakes in [&FlakeManifest::default(), &flakes] {
+					let rendered = rendered_module(&m, flakes, home);
+					assert_eq!(
+						crate::format::format(&rendered, &NixFormat::default()),
+						rendered
+					);
+				}
+			}
+		}
+		for enabled in [true, false] {
+			let rendered = rendered_home_integration(enabled);
+			assert_eq!(
+				crate::format::format(&rendered, &NixFormat::default()),
+				rendered
+			);
+		}
+	}
+
+	#[test]
+	fn a_space_indented_module_still_loads_its_packages() {
+		let directory = tempfile::tempdir().unwrap();
+		let path = directory.path().join("nixbox-home-packages.nix");
+		let style = NixFormat {
+			indent: nixbox_config::IndentStyle::Spaces,
+			indent_width: 2,
+			..NixFormat::default()
+		};
+		for mode in [PackageMode::Configuration, PackageMode::Profile] {
+			let mut m = Manifest {
+				mode,
+				..Manifest::default()
+			};
+			m.add("fd");
+			ManagedFile::new(&path)
+				.with_format(style)
+				.write_home_manager(&m)
+				.unwrap();
+			let written = fs::read_to_string(&path).unwrap();
+			assert!(!written.contains("\n\t") || mode == PackageMode::Profile);
+			assert!(written.contains("\n  ") && written.contains("pkgs.fd\n"));
+			let loaded = ManagedFile::new(&path).load().unwrap();
+			assert_eq!(loaded.packages, m.packages);
+			assert_eq!(loaded.mode, mode);
+		}
+	}
+
+	#[test]
 	fn home_integration_can_be_disabled_without_dropping_its_import() {
-		let path = std::env::temp_dir().join(format!(
-			"nixbox-home-integration-{}.nix",
-			std::process::id()
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("nixbox-home-integration.nix");
+		let format = NixFormat {
+			indent: nixbox_config::IndentStyle::Spaces,
+			indent_width: 3,
+			max_blank_lines: 0,
+		};
+		write_home_integration(&path, true, &format).unwrap();
+		assert!(fs::read_to_string(&path).unwrap().contains(
+			"\n   environment.profiles = [ \"$HOME/.local/state/nix/profiles/nixbox\" ];\n"
 		));
-		write_home_integration(&path, true).unwrap();
-		assert!(
-			fs::read_to_string(&path)
-				.unwrap()
-				.contains("$HOME/.local/state/nix/profiles/nixbox")
-		);
-		write_home_integration(&path, false).unwrap();
+		write_home_integration(&path, false, &format).unwrap();
 		assert!(!fs::read_to_string(&path).unwrap().contains("environment"));
-		let _ = fs::remove_file(path);
 	}
 
 	#[test]

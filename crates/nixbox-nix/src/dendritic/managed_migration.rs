@@ -317,7 +317,12 @@ impl Layout {
 					if packages.mode == PackageMode::Profile {
 						desired.mode = packages.mode;
 					}
-					inline::edit_packages(doc, home, &desired)?;
+					inline::edit_packages(
+						doc,
+						home,
+						&desired,
+						&nixbox_config::NixFormat::default(),
+					)?;
 					if needs_inputs {
 						doc.use_lexical_inputs();
 						let mut desired_flakes = inline::load_flakes(doc, home);
@@ -386,8 +391,8 @@ impl Layout {
 					sources
 						.iter()
 						.any(|(name, offset, body)| self.root.join(name) == *file
-							&& line >= *offset
-							&& line < offset + body.lines().count()
+							&& line >= *offset && line
+							< offset + body.lines().count()
 							&& !shared.contains(&(name.clone(), *offset))),
 					"{} imports a legacy module for a shared or unselected target",
 					file.display()

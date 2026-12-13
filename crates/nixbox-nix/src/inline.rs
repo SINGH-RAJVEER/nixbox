@@ -13,6 +13,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use nixbox_config::NixFormat;
 use rnix::{SyntaxKind as Kind, SyntaxNode};
 
 use crate::manifest::{FlakeManifest, Manifest, PackageMode};
@@ -1043,19 +1044,20 @@ pub fn write_profile_mode(
 	home: bool,
 	desired: &Manifest,
 	integration: Option<(&Path, bool)>,
+	style: &NixFormat,
 ) -> Result<()> {
 	use crate::dendritic::FileChange;
 	let mut changes = Vec::new();
 	let before = std::fs::read_to_string(path)?;
 	let mut doc = Doc::parse(&before);
-	edit_packages(&mut doc, home, desired)?;
+	edit_packages(&mut doc, home, desired, style)?;
 	if let Some((system, enabled)) = integration
 		&& (enabled || system.try_exists()?)
 	{
 		let set_integration = |doc: &mut Doc| {
 			doc.set_inline_import(
 				"home-integration",
-				&crate::manifest::rendered_home_integration(true),
+				&crate::format::format(&crate::manifest::rendered_home_integration(true), style),
 				enabled,
 			)
 		};
@@ -1179,14 +1181,24 @@ fn save(doc: &Doc, original: &Doc, path: &Path) -> Result<()> {
 /// Brings the file's package list to `desired` by adding and removing
 /// lines, switching between `home.packages` (or `environment.systemPackages`)
 /// and `nixbox.packages` first when the mode changes.
-pub(crate) fn write_packages(path: &Path, home: bool, desired: &Manifest) -> Result<()> {
+pub(crate) fn write_packages(
+	path: &Path,
+	home: bool,
+	desired: &Manifest,
+	style: &NixFormat,
+) -> Result<()> {
 	let original = read_main(path)?;
 	let mut doc = original.clone();
-	edit_packages(&mut doc, home, desired)?;
+	edit_packages(&mut doc, home, desired, style)?;
 	save(&doc, &original, path)
 }
 
-pub(crate) fn edit_packages(doc: &mut Doc, home: bool, desired: &Manifest) -> Result<()> {
+pub(crate) fn edit_packages(
+	doc: &mut Doc,
+	home: bool,
+	desired: &Manifest,
+	style: &NixFormat,
+) -> Result<()> {
 	validate_module(doc)?;
 	switch_mode(doc, home, desired.mode)?;
 	let attr = package_attr(home, desired.mode);
@@ -1226,7 +1238,7 @@ pub(crate) fn edit_packages(doc: &mut Doc, home: bool, desired: &Manifest) -> Re
 	}
 	doc.set_inline_import(
 		"profile",
-		&crate::manifest::rendered_profile_module(home),
+		&crate::format::format(&crate::manifest::rendered_profile_module(home), style),
 		desired.mode == PackageMode::Profile,
 	)?;
 	Ok(())
@@ -1699,7 +1711,7 @@ mod tests {
 		assert_eq!(manifest.packages.len(), 2);
 		manifest.mode = PackageMode::Profile;
 		manifest.add("bat");
-		write_packages(&file.0, true, &manifest).unwrap();
+		write_packages(&file.0, true, &manifest, &NixFormat::default()).unwrap();
 		let profile = file.read();
 		assert!(
 			profile.contains("  home.packages = with pkgs; [\n  ];"),
@@ -1716,7 +1728,7 @@ mod tests {
 		assert_eq!(reloaded.packages, manifest.packages);
 
 		manifest.mode = PackageMode::Configuration;
-		write_packages(&file.0, true, &manifest).unwrap();
+		write_packages(&file.0, true, &manifest, &NixFormat::default()).unwrap();
 		let back = file.read();
 		assert!(!back.contains("nixbox.packages"), "{back}");
 		assert!(
@@ -1798,7 +1810,7 @@ mod tests {
 		let mut manifest = load_packages(&Doc::read(&file.0).unwrap(), true);
 		assert!(manifest.packages.contains("fd"));
 		manifest.add("ripgrep");
-		write_packages(&file.0, true, &manifest).unwrap();
+		write_packages(&file.0, true, &manifest, &NixFormat::default()).unwrap();
 		assert_eq!(
 			file.read(),
 			"{ pkgs, ... }: { home = { packages = [ pkgs.fd pkgs.ripgrep ]; }; }"
@@ -1809,7 +1821,7 @@ mod tests {
 	fn a_missing_main_file_is_not_created() {
 		let path =
 			std::env::temp_dir().join(format!("nixbox-inline-missing-{}.nix", std::process::id()));
-		assert!(write_packages(&path, true, &Manifest::default()).is_err());
+		assert!(write_packages(&path, true, &Manifest::default(), &NixFormat::default()).is_err());
 		assert!(!path.exists());
 	}
 }

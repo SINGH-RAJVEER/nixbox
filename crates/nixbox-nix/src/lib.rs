@@ -3,6 +3,7 @@ pub mod config_migration;
 pub mod dendritic;
 pub mod failure;
 pub mod flakes;
+pub mod format;
 pub mod hardware;
 pub mod inline;
 pub mod manifest;

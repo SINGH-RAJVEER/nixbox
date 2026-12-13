@@ -10,6 +10,18 @@ NixBox also edits `flake.nix` during flake installation. It does not create back
 
 Conventional configurations keep package lists, options, profile wiring and Home Manager PATH wiring in the existing main files.
 
+## Formatting
+
+NixBox applies `nix_format` to generated modules and to the bodies of new inline profile and Home Manager PATH imports. The settings are:
+
+- `indent`: `tabs` by default, or `spaces`.
+- `indent_width`: 1 to 8 spaces per level, with a default of 4.
+- `max_blank_lines`: 0 to 3 consecutive blank lines, with a default of 1.
+
+The formatter uses the Nix syntax tree to set indentation, trim trailing whitespace, limit blank lines, and end generated files with one newline. It preserves the contents of multiline strings and block comments. If the result fails to parse or changes a significant token, NixBox keeps the original text.
+
+Packages and settings inserted directly into an existing module follow that module's indentation. Changing the style applies on the next generated write or insertion. Existing inline imports stay as written, and startup migration uses the default style.
+
 ## Packages in the main file
 
 In configuration mode, the default, Home Manager packages are the items of `home.packages` in the Home Manager main file:

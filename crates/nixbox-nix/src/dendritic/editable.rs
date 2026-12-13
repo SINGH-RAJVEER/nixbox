@@ -58,17 +58,21 @@ impl EditableModule {
 		home: bool,
 		desired: &crate::Manifest,
 		integration: Option<(&Self, bool)>,
+		style: &NixFormat,
 	) -> Result<()> {
 		let before = fs::read_to_string(&self.path)?;
 		let mut after = self.updated_source(&before, false, |doc| {
-			inline::edit_packages(doc, home, desired)
+			inline::edit_packages(doc, home, desired, style)
 		})?;
 		let mut changes = Vec::new();
 		if let Some((system, enabled)) = integration {
 			let edit = |doc: &mut Doc| {
 				doc.set_inline_import(
 					"home-integration",
-					&crate::manifest::rendered_home_integration(true),
+					&crate::format::format(
+						&crate::manifest::rendered_home_integration(true),
+						style,
+					),
 					enabled,
 				)
 			};

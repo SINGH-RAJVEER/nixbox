@@ -913,3 +913,85 @@ fn flake_package_migration_keeps_the_output_and_releases_only_its_unused_input()
 			.contains("pkgs.git")
 	);
 }
+
+#[test]
+fn dendritic_formats_new_profile_imports_and_preserves_source_layout() {
+	use nixbox_config::{IndentStyle, NixFormat};
+	use nixbox_nix::SettingValue;
+
+	let dir = crate::tests::temp_dir("dendritic-format");
+	fixture(&dir);
+	let mut config = dir.config();
+	config.nix_format = NixFormat {
+		indent: IndentStyle::Spaces,
+		indent_width: 2,
+		max_blank_lines: 0,
+	};
+	let mut engine = Engine::with_config(config).unwrap();
+	engine
+		.apply(
+			&Op::Install {
+				hit: crate::tests::hit("hello"),
+				scope: Target::HomeManager,
+			},
+			&mut SilentReporter,
+		)
+		.unwrap();
+
+	for op in [
+		Op::SetOptions {
+			changes: vec![crate::OptionChange {
+				path: vec!["programs".into(), "git".into(), "enable".into()],
+				value: Some(SettingValue::Bool(true)),
+			}],
+			scope: Target::HomeManager,
+		},
+		Op::SetupProfile {
+			scope: Target::HomeManager,
+			home_inside_nixos: true,
+		},
+	] {
+		engine.apply(&op, &mut SilentReporter).unwrap();
+	}
+
+	let config = engine.config.clone();
+	let source_path = config.config_root().join("modules/desktop.nix");
+	let source = std::fs::read_to_string(&source_path).unwrap();
+	assert!(source.contains("\n\t\thome.username = \"rajveer\";\n"));
+	assert!(source.contains("pkgs.hello"));
+	assert!(source.contains("programs.git.enable = true;"));
+	assert!(source.contains("/* nixbox:profile */"));
+	assert!(source.contains("\n  options.nixbox = {"));
+	let system_path = config.config_root().join("modules/host.nix");
+	let system = std::fs::read_to_string(&system_path).unwrap();
+	assert!(system.contains("/* nixbox:home-integration */"));
+	assert!(system.contains("\n  environment.profiles = [ "));
+	assert!(source.contains("\n\t\t\t\trun mkdir -p "));
+
+	assert!(Layout::discover(&config.config_root()).unwrap().is_some());
+	let mut reloaded = Engine::with_config(config).unwrap();
+	assert!(reloaded.home_manifest.packages.contains("hello"));
+	assert_eq!(reloaded.home_manifest.mode, PackageMode::Profile);
+	let option = ["programs", "git", "enable"].map(str::to_string).to_vec();
+	assert_eq!(
+		reloaded
+			.settings_for(Target::HomeManager)
+			.values
+			.get(&option),
+		Some(&SettingValue::Bool(true))
+	);
+	reloaded.config.nix_format = NixFormat::default();
+	reloaded
+		.apply(
+			&Op::TeardownProfile {
+				scope: Target::HomeManager,
+			},
+			&mut SilentReporter,
+		)
+		.unwrap();
+	let source = std::fs::read_to_string(source_path).unwrap();
+	assert!(!source.contains("/* nixbox:profile */"));
+	assert!(source.contains("pkgs.hello"));
+	let system = std::fs::read_to_string(system_path).unwrap();
+	assert!(!system.contains("/* nixbox:home-integration */"));
+}

@@ -366,6 +366,7 @@ impl Engine {
 				home,
 				&desired,
 				system.as_ref().map(|location| (location, integrate)),
+				&self.config.nix_format,
 			)?;
 		} else {
 			nixbox_nix::inline::write_profile_mode(
@@ -373,6 +374,7 @@ impl Engine {
 				home,
 				&desired,
 				home.then_some((nixos_main.as_path(), integrate)),
+				&self.config.nix_format,
 			)?;
 		}
 		*self.manifest_for_mut(scope) = desired;
