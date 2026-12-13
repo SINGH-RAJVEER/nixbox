@@ -93,7 +93,7 @@ Installing, removing, migrating, and applying option changes all queue an op. Op
 
 ## Build progress
 
-The Build page groups the latest rebuild into preparation, configuration evaluation, downloads, builds, and activation. Each step shows its state, elapsed time, and expandable output. Downloads and builds can run together. Counts, downloaded bytes, and determinate progress come from Nix's structured log; evaluation and activation show an indeterminate bar because Nix reports no completion count for them.
+The Build page groups the latest rebuild into preparation, configuration evaluation, downloads, builds, and activation. Each step shows its state, elapsed time, and expandable output. Downloads and builds can run together. The download step completes as soon as every path Nix expects has been fetched, even while builds continue. Counts, downloaded bytes, and determinate progress come from Nix's structured log; evaluation and activation show an indeterminate bar because Nix reports no completion count for them.
 
 The current step opens automatically. Click a step to inspect its output or collapse it. Output follows the running step while it is open; inspecting an earlier step keeps that view in place. A failed rebuild opens the failed step and shows its error. Each step retains its latest 5,000 log lines. Cancel stops the rebuild process group.
 
