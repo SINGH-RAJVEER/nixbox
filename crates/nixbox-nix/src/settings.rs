@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use nixbox_config::NixFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::wiring::attr_name;
@@ -89,11 +90,32 @@ pub fn option_path_display(path: &[String]) -> String {
 
 pub struct SettingsFile {
 	path: PathBuf,
+	format: NixFormat,
+	module: Option<crate::dendritic::EditableModule>,
 }
 
 impl SettingsFile {
 	pub fn new(path: impl Into<PathBuf>) -> Self {
-		Self { path: path.into() }
+		Self {
+			path: path.into(),
+			format: NixFormat::default(),
+			module: None,
+		}
+	}
+
+	/// Formats generated output in `format`.
+	#[must_use]
+	pub fn with_format(mut self, format: NixFormat) -> Self {
+		self.format = format;
+		self
+	}
+
+	pub fn in_module(module: crate::dendritic::EditableModule) -> Self {
+		Self {
+			path: module.path().to_path_buf(),
+			format: NixFormat::default(),
+			module: Some(module),
+		}
 	}
 
 	pub fn path(&self) -> &Path {
@@ -101,17 +123,75 @@ impl SettingsFile {
 	}
 
 	pub fn load(&self) -> Result<SettingsManifest> {
+		if let Some(module) = &self.module {
+			return Ok(crate::inline::load_settings(&module.read()?));
+		}
 		if !self.path.exists() {
 			return Ok(SettingsManifest::default());
 		}
 		let raw = fs::read_to_string(&self.path)
 			.with_context(|| format!("reading {}", self.path.display()))?;
+		if !crate::inline::is_generated(&self.path) {
+			return Ok(crate::inline::load_settings(&crate::inline::Doc::parse(
+				&raw,
+			)));
+		}
 		Ok(parse(&raw))
 	}
 
+	/// Match the relative source path used by Nix's definition provenance.
+	pub fn source_name(&self, root: &Path) -> String {
+		self.path
+			.strip_prefix(root)
+			.ok()
+			.filter(|path| !path.as_os_str().is_empty())
+			.map(|path| path.components().collect::<PathBuf>().display().to_string())
+			.or_else(|| {
+				self.path
+					.file_name()
+					.map(|name| name.to_string_lossy().into_owned())
+			})
+			.unwrap_or_default()
+	}
+
 	pub fn write(&self, manifest: &SettingsManifest) -> Result<()> {
-		crate::dendritic::write(&self.path, render(manifest))
+		if let Some(module) = &self.module {
+			return module.edit(false, |doc| crate::inline::edit_settings(doc, manifest));
+		}
+		if !crate::inline::is_generated(&self.path) {
+			return crate::inline::write_settings(&self.path, manifest);
+		}
+		crate::dendritic::write(&self.path, render(manifest), &self.format)
 			.with_context(|| format!("writing {}", self.path.display()))
+	}
+}
+
+/// When nixbox writes options into the user's own file, every definition in
+/// that file counts as nixbox's. Only the lines nixbox can rewrite in place
+/// really are: an option the file sets any other way, such as inside a
+/// nested `programs.git = { ... };`, is locked like one set in any other
+/// file, since a second definition would not evaluate.
+impl SettingsFile {
+	pub(crate) fn lock_unrecognised<'a>(
+		&self,
+		entries: impl IntoIterator<Item = &'a mut crate::options::OptionEntry>,
+	) {
+		if (self.module.is_none() && crate::inline::is_generated(&self.path)) || !self.path.exists()
+		{
+			return;
+		}
+		let known = self.load().unwrap_or_default();
+		let name = self
+			.path
+			.file_name()
+			.map(|name| name.to_string_lossy().into_owned())
+			.unwrap_or_default();
+		for entry in entries {
+			if entry.set_by_nixbox && !known.values.contains_key(&entry.path) {
+				entry.set_by_nixbox = false;
+				entry.defined_in.push(name.clone());
+			}
+		}
 	}
 }
 
@@ -127,7 +207,7 @@ pub(crate) fn render(manifest: &SettingsManifest) -> String {
 	format!("{SETTINGS_HEADER}\n{{ ... }}:\n{{\n\t{START_MARKER}\n{body}\t{END_MARKER}\n}}\n")
 }
 
-fn parse(raw: &str) -> SettingsManifest {
+pub(crate) fn parse(raw: &str) -> SettingsManifest {
 	let mut manifest = SettingsManifest::default();
 	let mut in_block = false;
 	for line in raw.lines() {
@@ -147,7 +227,7 @@ fn parse(raw: &str) -> SettingsManifest {
 }
 
 /// Parses `path = value;`, rejecting anything [`render`] would not produce.
-fn parse_line(line: &str) -> Option<(OptionPath, SettingValue)> {
+pub(crate) fn parse_line(line: &str) -> Option<(OptionPath, SettingValue)> {
 	let (path, rest) = parse_path(line)?;
 	let rest = rest.strip_prefix(" = ")?.strip_suffix(';')?;
 	Some((path, parse_value(rest)?))
@@ -306,6 +386,11 @@ mod tests {
 		);
 
 		let rendered = render(&manifest);
+		assert_eq!(
+			crate::format::format(&rendered, &NixFormat::default()),
+			rendered,
+			"the default style leaves generated settings unchanged"
+		);
 		assert!(rendered.contains("\tprograms.\"with\".\"a b\" = 1;\n"));
 		assert!(rendered.contains("\\${x} $y"));
 		assert_eq!(parse(&rendered), manifest);

@@ -12,7 +12,8 @@ use gpui_kit::{
 	rems,
 };
 use nixbox_config::{
-	DEFAULT_CHANNEL, InputMode, THEMES, TabLabels, Target, config_dir_from_env, default_config_dir,
+	DEFAULT_CHANNEL, IndentStyle, InputMode, NixFormat, THEMES, TabLabels, Target,
+	config_dir_from_env, default_config_dir,
 };
 use nixbox_core::telemetry;
 
@@ -22,6 +23,8 @@ use crate::app::NixboxApp;
 const CHANNELS: [&str; 2] = [DEFAULT_CHANNEL, "nixpkgs-unstable"];
 const TARGETS: [Target; 2] = [Target::HomeManager, Target::NixosSystem];
 const INPUT_MODES: [InputMode; 2] = [InputMode::Normal, InputMode::Vim];
+const INDENT_WIDTHS: [u8; 3] = [2, 4, 8];
+const BLANK_LINES: [u8; 4] = [0, 1, 2, 3];
 
 /// Order of the sections, which are the direct children of the scroll view.
 #[cfg(test)]
@@ -41,6 +44,7 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 	let privacy = privacy_section(app, cx);
 	let terminal_apps = super::terminal_apps::render(cx);
 	let shortcuts = keyboard_section(cx);
+	let experimental = experimental_section(app, cx);
 	v_flex()
 		.size_full()
 		.child(page_header(
@@ -62,7 +66,8 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 				.child(window)
 				.child(privacy)
 				.child(terminal_apps)
-				.child(shortcuts),
+				.child(shortcuts)
+				.child(experimental),
 		)
 		.into_any_element()
 }
@@ -205,6 +210,7 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		dendritic,
 		cx,
 	))
+	.child(nix_format_rows(config.nix_format, cx))
 	.into_any_element()
 }
 
@@ -372,7 +378,42 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		.into_any_element()
 }
 
-/// The entry point to the shortcut editor subpage.
+/// Features still settling in, shared with the terminal UI and `nixbox-cli`.
+fn experimental_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
+	let quick_install = Switch::new("quick-install")
+		.checked(app.session.engine.config.quick_install)
+		.on_click(cx.listener(|this, checked: &bool, _, cx| {
+			this.set_quick_install(*checked, cx);
+		}));
+	let migration = Switch::new("config-migration")
+		.checked(app.session.engine.config.config_migration)
+		.on_click(cx.listener(|this, enabled: &bool, _, cx| {
+			this.set_config_migration(*enabled, cx);
+		}));
+	section(
+		"Experimental",
+		"May change or go away. Shared with the terminal UI and the command line.",
+		false,
+		cx,
+	)
+	.child(setting(
+		"Quick install",
+		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
+		quick_install,
+		cx,
+	))
+	.child(setting(
+		"Configuration migration",
+		"Preview how NixBox would reorganize the selected configuration.",
+		migration,
+		cx,
+	))
+	.when(app.session.engine.config.config_migration, |section| {
+		section.child(crate::migration::render(app, cx))
+	})
+	.into_any_element()
+}
+
 fn keyboard_section(cx: &mut Context<NixboxApp>) -> AnyElement {
 	let open = Button::new("open-shortcuts")
 		.small()
@@ -575,6 +616,92 @@ fn configuration_directory(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyE
 						),
 				)
 			},
+		))
+		.into_any_element()
+}
+
+/// How the Nix files nixbox owns are formatted on their next write.
+fn nix_format_rows(format: NixFormat, cx: &mut Context<NixboxApp>) -> AnyElement {
+	let indent = ButtonGroup::new("nix-indent")
+		.outline()
+		.small()
+		.children(IndentStyle::ALL.map(|style| {
+			Button::new(style.name())
+				.label(style.label())
+				.selected(style == format.indent)
+		}))
+		.on_click(cx.listener(move |this, clicked: &Vec<usize>, _, cx| {
+			if let Some(indent) = clicked
+				.first()
+				.and_then(|index| IndentStyle::ALL.get(*index).copied())
+			{
+				this.set_nix_format(NixFormat { indent, ..format }, cx);
+			}
+		}));
+	let spaces = format.indent == IndentStyle::Spaces;
+	let widths = ButtonGroup::new("nix-indent-width")
+		.outline()
+		.small()
+		.children(INDENT_WIDTHS.map(|width| {
+			Button::new(SharedString::from(format!("nix-indent-width-{width}")))
+				.label(width.to_string())
+				.selected(spaces && width == format.indent_width)
+				.disabled(!spaces)
+		}))
+		.on_click(cx.listener(move |this, clicked: &Vec<usize>, _, cx| {
+			if let Some(indent_width) = clicked
+				.first()
+				.and_then(|index| INDENT_WIDTHS.get(*index).copied())
+			{
+				this.set_nix_format(
+					NixFormat {
+						indent_width,
+						..format
+					},
+					cx,
+				);
+			}
+		}));
+	let blank_lines = ButtonGroup::new("nix-blank-lines")
+		.outline()
+		.small()
+		.children(BLANK_LINES.map(|count| {
+			Button::new(SharedString::from(format!("nix-blank-lines-{count}")))
+				.label(count.to_string())
+				.selected(count == format.max_blank_lines)
+		}))
+		.on_click(cx.listener(move |this, clicked: &Vec<usize>, _, cx| {
+			if let Some(max_blank_lines) = clicked
+				.first()
+				.and_then(|index| BLANK_LINES.get(*index).copied())
+			{
+				this.set_nix_format(
+					NixFormat {
+						max_blank_lines,
+						..format
+					},
+					cx,
+				);
+			}
+		}));
+	v_flex()
+		.child(setting(
+			"Managed file indentation",
+			"Applied to the Nix files nixbox writes, the next time each changes.",
+			indent,
+			cx,
+		))
+		.child(setting(
+			"Indent width",
+			"Spaces per level. Tabs leave the width to your editor.",
+			widths,
+			cx,
+		))
+		.child(setting(
+			"Blank lines",
+			"The most blank lines kept in a row.",
+			blank_lines,
+			cx,
 		))
 		.into_any_element()
 }

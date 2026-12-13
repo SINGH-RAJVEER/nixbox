@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use directories::BaseDirs;
 use nixbox_config::Target;
-use nixbox_nix::manifest::{FlakeOutput, ManagedFlakeFile};
+use nixbox_nix::manifest::FlakeOutput;
 use nixbox_nix::wiring::attr_name;
 use nixbox_nix::{NIXOS_HOST, PackageMode, flake_has_home_configuration, home_configuration_name};
 use serde::{Deserialize, Serialize};
@@ -68,8 +68,8 @@ impl Engine {
 								.any(|entry| &entry.input == input && &entry.package == package)
 						}),
 						Op::UninstallFlake { repo, scope } => {
-							ManagedFlakeFile::new(self.config.flake_manifest_for(*scope))
-								.load()
+							crate::configurations::flake_file(&self.config, *scope)
+								.and_then(|file| file.load())
 								.map_or(true, |manifest| manifest.modules.contains_key(repo))
 						}
 						_ => true,
@@ -397,12 +397,10 @@ mod tests {
 		assert_eq!(loaded.mode, PackageMode::Profile);
 		assert_eq!(loaded.packages.len(), 2);
 		assert!(read(&managed).contains("nixbox.packages = ["));
-		let integration = config.home_integration_file();
+		let integration = config.main_file_for(Target::NixosSystem);
 		assert!(read(&integration).contains("environment.profiles"));
-		assert!(
-			read(&config.main_file_for(Target::NixosSystem))
-				.contains("./nixbox-home-integration.nix")
-		);
+		assert!(!config.home_integration_file().exists());
+		assert!(!config.profile_module_for(Target::HomeManager).exists());
 
 		engine
 			.apply(

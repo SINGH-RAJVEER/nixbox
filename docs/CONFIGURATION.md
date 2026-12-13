@@ -17,6 +17,13 @@ The complete shape is:
 	"tab_labels": "icons-and-names",
 	"close_button": true,
 	"dendritic_detection": true,
+	"config_migration": false,
+	"quick_install": false,
+	"nix_format": {
+		"indent": "tabs",
+		"indent_width": 4,
+		"max_blank_lines": 1
+	},
 	"telemetry": {
 		"enabled": false,
 		"consent_version": 0,
@@ -41,6 +48,11 @@ The complete shape is:
 | `tab_labels` | `icons-and-names` | What the desktop GUI's navigation tabs show. Valid values are `icons`, `icons-and-names`, and `names`. `nixbox-cli config set tab-labels` accepts the same values. |
 | `close_button` | `true` | Whether the desktop GUI shows a GTK-style close button at the top right. `nixbox-cli config set close-button` accepts `true` or `false`. |
 | `dendritic_detection` | `true` | Detect supported flake-parts/import-tree configurations and use their native modules and output pickers. The GUI's Detect dendritic configurations switch and `nixbox-cli config set dendritic-detection true` or `false` control it. Off uses conventional file placement; dendritic writes and rebuilds require enabling detection again. |
+| `nix_format.indent` | `tabs` | Indentation for the Nix files NixBox generates. Valid values are `tabs` and `spaces`. Set it with `nixbox-cli config set nix-indent`, GUI Settings > Managed file indentation, or TUI Settings > Nix indent. See [Formatting](MANAGED_FILES.md#formatting). |
+| `nix_format.indent_width` | `4` | Spaces per level, from 1 to 8, when `indent` is `spaces`. `nixbox-cli config set nix-indent-width` sets it. The GUI offers 2, 4, and 8. |
+| `nix_format.max_blank_lines` | `1` | The most consecutive blank lines kept in generated files, from 0 to 3. `nixbox-cli config set nix-blank-lines` sets it. |
+| `config_migration` | `false` | Enable configuration migration in Experimental settings and `nixbox-cli config migrate`. |
+| `quick_install` | `false` | Add and remove packages with `nix profile` and write them to the configuration without rebuilding it. **Sync system** in the GUI and TUI, or `nixbox-cli sync`, rebuilds it later. The GUI's Quick install switch under Experimental, the `Quick install` option on the TUI's `Experimental` settings page, and `nixbox-cli config set quick-install true` or `false` control it. It applies to `nixbox-cli install` and `nixbox-cli remove` too; `--rebuild` overrides it for one command. See [Quick install](QUICK_INSTALL.md). |
 | `telemetry.enabled` | `true` for fresh installs | Master switch. Off stops all collection and preserves the category choices. Existing settings that are off or lack telemetry settings stay off. |
 | `telemetry.app_starts` | `true` | Count launches by release, interface, OS, and CPU architecture. |
 | `telemetry.activation_outcomes` | `false` | Count completed rebuilds and profile updates. Also includes target, outcome, and coarse duration. |
@@ -48,13 +60,15 @@ The complete shape is:
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
 | `config_dir` | `null` | Optional configuration root. `null` uses `~/.config/nixos`; `NIXBOX_CONFIG_DIR` overrides it. |
 | `recent_searches` | `[]` | The schema can retain up to 20 non-empty package queries, newest first, with duplicates moved to the front. The current TUI neither adds queries to this field nor displays a recent-search screen. |
-| `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox scans and imports its generated Home Manager modules into. |
-| `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox scans and imports its generated NixOS modules into. |
+| `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox reads and edits for a conventional Home Manager configuration. |
+| `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox reads and edits for a conventional NixOS configuration. |
 
-NixBox saves settings immediately after selecting an input mode, theme, tab labels, close button, configuration location, target, or channel. Writers use a persistent `settings.lock` sibling to serialize updates, write formatted JSON to a private temporary file, synchronize it, and atomically replace the settings file. A linked settings file keeps its symlink; writers update and lock the resolved target. Invalid existing settings are never overwritten by a preference save.
+NixBox saves settings immediately after selecting an input mode, theme, tab labels, close button, Nix formatting, configuration location, target, or channel. Writers use a persistent `settings.lock` sibling to serialize updates, write formatted JSON to a private temporary file, synchronize it, and atomically replace the settings file. A linked settings file keeps its symlink; writers update and lock the resolved target. Invalid existing settings are never overwritten by a preference save.
 
 Ordinary saves preserve the latest telemetry preferences on disk. Telemetry changes use the shared settings lock and preserve unrelated preferences. A failed opt-out stops the local collector and displays a save error.
 Older NixBox releases can reject a settings file saved by a release with per-category telemetry controls. Update the GUI, TUI, and CLI together if they share a settings directory.
+
+Saving settings from a release without `nix_format` drops that field.
 
 The optional `nixos_host`, `home_user`, and `home_configuration` fields default to automatic selection. Standalone `home_configuration` is mutually exclusive with a NixOS host. These saved names are separate from the install scope. CLI global flags override them for one invocation. Resolved tree paths and legacy-placement flags are runtime discovery data and are never saved.
 
@@ -64,7 +78,7 @@ GUI Settings and TUI Settings > Usage data expose the master switch and both cat
 
 ## Configuration root
 
-NixBox detects the supported import-tree/flake-parts layout under this root. Named NixOS outputs and their directly attached Home Manager users are discovered from classed modules. `nixos_host` and `home_user` select a target; a unique host/user is selected automatically. Multiple hosts require an explicit host, and Home Manager writes require an explicit user when several are attached. New generated flake-parts modules live under the import-tree with a separate directory for each host/user. Existing root-level dendritic managed files retain their placement until explicit migration. `home_configuration` selects a standalone Home Manager output and clears the host selection. GUI/TUI Settings > Configuration lists discovered targets. Conventional main-file settings continue to describe conventional configurations. See [Dendritic support](DENDRITIC_PLAN.md).
+NixBox detects the supported import-tree/flake-parts layout under this root. Named NixOS outputs and their directly attached Home Manager users are discovered from classed modules. `nixos_host` and `home_user` select a target; a unique host/user is selected automatically. Multiple hosts require an explicit host, and Home Manager writes require an explicit user when several are attached. NixBox edits an existing classed module when the selected output or user owns a unique literal binding. Existing legacy files can be adopted with `nixbox-cli config migrate-dendritic`. `home_configuration` selects a standalone Home Manager output and clears the host selection. GUI/TUI Settings > Configuration lists discovered targets. Conventional main-file settings continue to describe conventional configurations. See [Dendritic support](DENDRITIC_PLAN.md).
 
 The configuration root is, in order: `NIXBOX_CONFIG_DIR` when it is set, then the saved `config_dir` setting, then `$XDG_CONFIG_HOME/nixos`, normally `~/.config/nixos`. Change the saved location in GUI Settings or with `nixbox-cli config set config-dir <path>`; an empty value returns to the default.
 
@@ -74,16 +88,12 @@ The configuration root determines these paths:
 | --- | --- |
 | `<root>/flake.nix` | Root flake modified by flake-module installation. |
 | `<root>/flake.lock` | Source of the exact nixpkgs revision used to build and validate the package catalog. |
-| `<root>/home.nix` | Default Home Manager entry file. |
-| `<root>/configuration.nix` | Preferred NixOS entry file when it exists. |
-| `<root>/nixbox-home-packages.nix` | Generated Home Manager nixpkgs packages, flake packages and module imports. |
-| `<root>/nixbox-system-packages.nix` | Generated NixOS nixpkgs packages, flake packages and module imports. |
-| `<root>/nixbox-home-settings.nix` | Home Manager package options set from the options panel. |
-| `<root>/nixbox-system-settings.nix` | NixOS package options set from the options panel. |
+| `<root>/home.nix` | Default Home Manager entry file. NixBox adds Home Manager packages, flake outputs and package options to it. |
+| `<root>/configuration.nix` | Preferred NixOS entry file when it exists. NixBox adds NixOS packages, flake outputs and package options to it. |
 
-If `<root>/configuration.nix` does not exist and `nixos_main_file` is unset, NixBox uses `/etc/nixos/configuration.nix`. The generated files still stay under the configuration root.
+If `<root>/configuration.nix` does not exist and `nixos_main_file` is unset, NixBox uses `/etc/nixos/configuration.nix`. The profile modules stay under the configuration root.
 
-Older `nixbox-home-flakes.nix` and `nixbox-system-flakes.nix` files are [merged automatically on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been updated.
+The generated package, flake and settings modules of earlier releases, such as `nixbox-home-packages.nix` and `nixbox-home-settings.nix`, are [folded into the main files on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been removed. Set `config_migration` to `true` before opening a legacy configuration to use the verified preview instead of the automatic upgrade.
 
 `NIXBOX_CONFIG_DIR` does not move `settings.json`, `state.json`, or the package catalog cache.
 
@@ -103,7 +113,7 @@ NixBox writes a new catalog to `package-catalog.json.tmp` and renames it over th
 
 ## Recovery state
 
-NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, and the last rebuild error.
+NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, the last rebuild error, the targets with quick-installed changes awaiting a sync (`unsynced`), and the profile entries quick installs added (`quick_installs`).
 
 When state becomes empty, NixBox removes the file. Load and save failures are intentionally non-fatal. A malformed state file is ignored, so it may need manual inspection if expected recovery does not happen.
 
@@ -111,8 +121,8 @@ Every front-end reads and writes this one file. Starting the TUI restores whatev
 
 The format is defined by `nixbox-core`, not by the UI crate, so `nixbox-cli` reads the same file.
 
-## Generated Nix files
+## Nix files NixBox edits
 
-Generated files begin with `# Managed by nixbox. Do not edit by hand.` NixBox rewrites each generated file from its parsed in-memory manifest rather than preserving arbitrary manual edits. Keep custom Nix expressions in your own modules and import the generated files.
+NixBox adds and removes single lines in your main files and leaves everything else in them as written, so you can edit them freely; it reads them again before every operation. The few files it still generates, such as the profile modules, begin with `# Managed by nixbox. Do not edit by hand.` and are rewritten whole.
 
-See [Managed files and package operations](MANAGED_FILES.md) for the exact generated forms and mutation rules.
+See [Managed files and package operations](MANAGED_FILES.md) for the exact forms and editing rules.

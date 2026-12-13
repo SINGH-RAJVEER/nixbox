@@ -19,6 +19,7 @@ flowchart LR
 		Core --> Nix[nixbox-nix]
 		TUI --> Config
 		TUI --> Nix
+		Nix --> Config
 		Config --> Settings[settings.json]
 		Nix --> Target[flake.nix and Nix modules]
 		Nix --> Commands[nix, home-manager, nixos-rebuild, git, gh]
@@ -35,14 +36,14 @@ The workspace uses Rust edition 2024 and contains seven crates. The dependency d
 | Crate | Responsibility | Local dependencies |
 | --- | --- | --- |
 | `nixbox-config` | Settings types, defaults, path resolution, JSON loading, JSON saving, and the list of theme names. | None. |
-| `nixbox-nix` | Package search, package catalog, generated manifests, source scanning and migration, flake discovery and installation, NixOS option schema discovery and batched group inspection (`system_options.rs`), rebuild command selection, output streaming with Nix's structured log parsed by `nix_log.rs`, and cancellation. | None. |
+| `nixbox-nix` | Package search, package catalog, generated manifests, source scanning and migration, flake discovery and installation, NixOS option schema discovery and batched group inspection (`system_options.rs`), rebuild command selection, output streaming with Nix's structured log parsed by `nix_log.rs`, rebuild failure classification (`failure.rs`), and cancellation. | `nixbox-config`, for the formatting style. |
 | `nixbox-core` | The headless engine: the `Op` every front-end queues, the persisted `state.json` format, manifest mutation, import wiring, external-package scanning, flake input and output installation, rebuild command selection and privilege escalation, the NixOS settings browser's curated pages, namespace tree, search, editor groups, and edit locks, structured rebuild progress (`progress.rs`), and the `Session` that drives queued ops through rebuilds for the interactive front-ends. Reports progress through a `Reporter` rather than writing to a terminal. | `nixbox-config`, `nixbox-nix`. |
 | `nixbox-cmd` | CLI command parsing, non-interactive commands, rendering, and tracing. Used only by the CLI package. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
 | `nixbox-tui` | Independently installed terminal UI, installing the `nixbox` command, with its own interface argument parser, event loop, and session. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
 | `nixbox-cli` | Independently installed CLI providing `nixbox-cli` and `nb`. | `nixbox-cmd`. |
 | `nixbox` | Desktop package installing `nixbox-gui`. The default Cargo build is a Nix launcher; `native` builds the GUI and askpass helper. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix` with `native`. |
 
-The crates.io publish order is `nixbox-config`, `nixbox-nix`, `nixbox-core`, `nixbox-cmd`, `nixbox-tui`, `nixbox-cli`, then `nixbox`. The engine sits on the two leaf libraries, the command tree sits on the engine, and only the CLI sits on the command tree. GUI and TUI use the engine directly.
+The crates.io publish order is `nixbox-config`, `nixbox-nix`, `nixbox-core`, `nixbox-cmd`, `nixbox-tui`, `nixbox-cli`, then `nixbox`. `nixbox-nix` reads its formatting style from `nixbox-config`, the only leaf. The engine sits on both libraries, the command tree sits on the engine, and only the CLI sits on the command tree. GUI and TUI use the engine directly.
 
 `nixbox` is left out of `default-members`, `just ci`, and the workspace-wide checks because its native build needs the graphics stack (Wayland, xkbcommon, X11, Vulkan, fontconfig); `just gui-ci` and a separate CI job enable `native` and cover it. Publishing waits for both the workspace and GUI checks. The flake package also enables `native`, while the default Cargo build needs only the Rust toolchain and runs that flake package through Nix. The GUI launcher does not fall back to the separately installed TUI.
 
@@ -106,7 +107,7 @@ sequenceDiagram
 		U->>T: Install, remove, migrate, or install flake output
 		T->>Q: Validate and enqueue operation
 		Q->>F: Apply every queued operation for the first target
-		F->>F: Write generated module and ensure import
+		F->>F: Re-read and edit the target's main file
 		F->>F: git add --intent-to-add where applicable
 		Q->>R: Start one rebuild for the target batch
 		R-->>T: Stream stdout and stderr
@@ -114,23 +115,25 @@ sequenceDiagram
 		T->>Q: Persist state and continue next target when allowed
 ```
 
-The queue contains `Install`, `InstallFlake`, `InstallFlakePackage`, `UninstallFlake`, `UninstallFlakeOutput`, `Uninstall`, `Migrate`, `MigrateAcross`, `MigrateFlakePackage`, `SetOptions`, `SetupProfile`, and `TeardownProfile` variants. `MigrateAcross` belongs to its destination target even though it also edits the source target's main file. `Session::enqueue` skips an op when the same work is already waiting (`Op::duplicates`). `Session::drain` takes the target from the first queued operation, removes every queued operation for that target, applies them in their existing order, and launches one activation: a profile build when the target is in profile mode and every applied op only changes packages, a rebuild otherwise. A failed op does not count towards that choice. Operations for the other target remain queued.
+The queue contains `Install`, `InstallFlake`, `InstallFlakePackage`, `UninstallFlake`, `UninstallFlakeOutput`, `Uninstall`, `Migrate`, `MigrateAcross`, `MigrateFlakePackage`, `SetOptions`, `SetupProfile`, and `TeardownProfile` variants. `MigrateAcross` belongs to its destination target even though it also edits the source target's main file. `Session::enqueue` skips an op when the same work is already waiting (`Op::duplicates`). `Session::drain` takes the target from the first queued operation, removes every queued operation for that target, applies them in their existing order, and launches one activation: a profile build when the target is in profile mode and every applied op only changes packages, a rebuild otherwise. A failed op does not count towards that choice. With `quick_install` set, a configuration-mode batch made only of package installs and removals skips activation: `drain` writes it, marks the target unsynced, and runs `nix profile` changes from `quick.rs` in the build slot instead. `Session::sync` later switches each unsynced target, and any successful configuration switch removes the profile entries quick installs recorded for its target. The CLI's `execute_with` and `run_activation` apply the same `quick` rules and `QuickState` bookkeeping, and `nixbox-cli sync` mirrors `Session::sync`, so every front-end records and clears quick installs in `state.json` alike. See [Quick install](QUICK_INSTALL.md). Operations for the other target remain queued.
 
-File mutation happens before the rebuild. A failed rebuild does not restore previous files. This matches the recovery model: an interrupted rebuild can run again because the generated files already represent the requested state.
+File mutation happens before the rebuild. A failed rebuild does not restore previous files. This matches the recovery model: an interrupted rebuild can run again because the edited files already represent the requested state.
 
 ## Module map
 
 ### `nixbox-config`
 
-- `lib.rs` defines `Config`, `Target`, `InputMode`, default values, recent-search maintenance, settings persistence, and all target path calculations.
+- `lib.rs` defines `Config`, `Target`, `InputMode`, `NixFormat`, default values, recent-search maintenance, settings persistence, and all target path calculations.
 
 ### `nixbox-nix`
 
-`dendritic.rs` owns read-only import-tree discovery, named host/user selection, classed module references, generated flake-parts rendering, native placement, legacy root import edits, connected-source scans, and migration plans. Package, settings, and integration writers share its generated-file write path. The engine resolves the selected identity before mutation and restores configuration files and manifests after a failed dendritic operation. Sessions and recovery state bind to that root/host/user. See [Dendritic support](DENDRITIC_PLAN.md) for restrictions and remaining work.
+The dendritic integration discovers import trees, resolves the selected host or user, and edits the matching classed module by syntax range. It also scans connected sources and plans legacy adoption. Sessions and recovery state use the selected root, host, and user. See [Dendritic support](DENDRITIC_PLAN.md).
 
 - `search.rs` owns live search, the locked-revision catalog, cache serialization, bounded subprocess output, package-attribute normalization, and relevance ranking.
-- `manifest.rs` owns the combined package modules, nixpkgs and flake marker parsing, rendering, relative import paths, and insertion into a main module's `imports` list. Its `manifest/migration.rs` submodule upgrades separate flake-output files on engine startup, validates generated code with rnix, updates literal imports, and deletes obsolete files after successful writes.
-- `settings.rs` owns the generated settings modules: `SettingValue`, the `SettingsManifest` map from option path to value, rendering, and the strict line parser.
+- `inline.rs` edits the user's own main files in place: it finds package, `imports` and `nixbox.packages` lists and top-level option lines with a comment- and string-aware tokenizer, and adds or removes single lines or list items. `ManagedFile`, `ManagedFlakeFile` and `SettingsFile` use it for every file not named `nixbox-*`.
+- `manifest.rs` owns the package types, the generated modules dendritic layouts still use, nixpkgs and flake marker parsing, rendering, the profile module, relative import paths, and insertion into a main module's `imports` list. Its `manifest/migration.rs` submodule upgrades separate flake-output files on engine startup, validates generated code with rnix, updates or removes literal imports, and deletes obsolete files after successful writes. `nixbox-core`'s `legacy.rs` uses it to fold old package and settings modules into the main files.
+- `settings.rs` owns option values and the generated settings modules of dendritic layouts: `SettingValue`, the `SettingsManifest` map from option path to value, rendering, and the strict line parser.
+- `format.rs` formats generated Nix modules and newly inserted profile and Home Manager integration imports. It uses the rnix syntax tree, preserves multiline string and block comment contents, and keeps the original text if formatting changes any significant token.
 - `options.rs` and `options.nix` evaluate a package's module options from the user's flake. The query goes to Nix as JSON in an environment variable, and the result is decoded into an `OptionSet` of `OptionEntry` values with an `OptionKind`, the evaluated value, and the files that define each option.
 - `system_options.rs` and `system_options.nix` discover NixOS output names, index host-wide schema metadata, and inspect one option on demand. `NixosConfiguration` binds each inspection to its root and output key, independently of the package-operation target. Schema traversal does not read option values or defaults; it includes nested templates and flags bounded or failed submodule expansion. Selected-value previews have bounded depth and size and withhold credential fields.
 - `SystemOption::is_configured` selects concrete options with surviving non-default definitions outside nixpkgs. Nested templates inherit metadata for hardware filtering but do not count as configured instances. The shared `filter_options` policy exposes this subset through the Configured options only filter of the namespace tree, including configured diagnostic settings.
@@ -144,9 +147,11 @@ File mutation happens before the rebuild. A failed rebuild does not restore prev
 - `op.rs` defines `Op`, the unit of work both front-ends queue. Its variant and field names are an on-disk format, because the queue is persisted verbatim in `state.json`.
 - `state.rs` defines `PersistedState` and `InProgress`, the `state.json` format, and its load, save, and clear operations. It lives here rather than in the UI crate because `nixbox-cli resume` reads the same file.
 - `engine.rs` owns `Engine`, which holds the settings and both manifests, applies an `Op`, writes the managed file, wires the import into the main config, stages files for Git-aware flake evaluation, and installs or removes flake inputs and outputs.
-- `options.rs` defines `OptionChange`, picks the configuration an option query evaluates (`load_options`), and applies `Op::SetOptions` by writing the settings module and wiring its import. It also holds the editing rules both front-ends share: why an option is locked, the values a choice offers, how typed text is read as a value, how an evaluated value is summarized, which options NixBox sets (`Engine::sets_option`), and what the queue holds for an option (`Session::queued_option`).
+- `options.rs` defines `OptionChange`, picks the configuration an option query evaluates (`load_options`), and applies `Op::SetOptions` by writing option lines into the main file. It also holds the editing rules both front-ends share: why an option is locked, the values a choice offers, how typed text is read as a value, how an evaluated value is summarized, which options NixBox sets (`Engine::sets_option`), and what the queue holds for an option (`Session::queued_option`).
 - `rebuild.rs` selects the rebuild command for a target, reports when a Home Manager rebuild falls back to `nixos-rebuild`, applies the `Escalation` (plain `sudo`, or `sudo -A` with an askpass helper), and `run_activation` runs either a profile build or a rebuild as one sequence with a single verdict, racing the cancel signal. The CLI and the `Session` both use it.
 - `profile.rs` decides which activation a batch needs, builds the commands that update, list and roll back a target's package profile, and reports how far profile setup has got on this machine. The profile mode itself is read from the generated package file by `nixbox-nix`.
+- `failure.rs` maps a failure classified by `nixbox_nix::failure` onto remedies: a nixpkgs setting to allow a refused package, or holding one managed package back for a rebuild.
+- `quick.rs` decides which ops a quick install can stand in for, names their installables, runs `nix profile add` and `remove` against the user's default profile, and owns `QuickState`, the unsynced targets and recorded profile entries in `state.json` that the GUI, TUI, and CLI share.
 - `session.rs` owns `Session`, the operation pipeline behind the TUI and the GUI: deduplicated enqueueing, merging of waiting `SetOptions` ops per scope, per-target batching, one rebuild at a time, cancellation, the capped build log, `state.json` persistence, and restoring an interrupted run. Rebuilds are spawned on a tokio runtime handle, so a front-end whose own loop is not tokio can still drive it.
 - `search.rs` searches the package catalog when it is ready and falls back to live `nix search`, and names the catalog cache path.
 - `system_options.rs` is the NixOS settings browser's schema policy: `filter_options` (path and description search, exact paths first, and the configured subset), `default_host`, sibling groups, edit locks and their wording, and the text both front-ends show for inspected values, read-only options, and partial schema branches.

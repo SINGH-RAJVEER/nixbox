@@ -16,7 +16,7 @@ use gpui_kit::{
 	App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task,
 	UniformListScrollHandle, Window, actions,
 };
-use nixbox_config::{TabLabels, Target, config_dir_from_env};
+use nixbox_config::{IndentStyle, NixFormat, TabLabels, Target, config_dir_from_env};
 use nixbox_core::progress::{StepKind, StepState};
 use nixbox_core::search::{catalog_cache_path, search_packages};
 use nixbox_core::{
@@ -88,6 +88,7 @@ pub struct NixboxApp {
 	pub keyboard_previous_page: Page,
 	/// Whether Settings shows its keyboard shortcuts subpage.
 	pub shortcuts_open: bool,
+	pub(crate) migration: crate::migration::MigrationView,
 	pub repository: crate::repository::RepositoryControls,
 	pub session: Session,
 	pub page: Page,
@@ -314,6 +315,7 @@ impl NixboxApp {
 			keyboard,
 			keyboard_previous_page: Page::Packages,
 			shortcuts_open: false,
+			migration: Default::default(),
 			repository,
 			session,
 			page: Page::Packages,
@@ -393,9 +395,12 @@ impl NixboxApp {
 	}
 
 	pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+		// Quick installs made in another front-end decide whether Sync shows.
+		self.session.refresh_quick();
 		if page == Page::Settings && self.page != Page::Settings {
 			self.keyboard_previous_page = self.page;
 		}
+		self.migration = Default::default();
 		self.page = page;
 		self.keyboard
 			.reset_mode(self.session.engine.config.input_mode);
@@ -439,7 +444,7 @@ impl NixboxApp {
 		self.set_page(page, window, cx);
 	}
 
-	fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
+	pub(crate) fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
 		self.status = status.into();
 		cx.notify();
 	}
@@ -956,6 +961,26 @@ impl NixboxApp {
 		}
 	}
 
+	/// Rebuilds every target whose quick-installed changes are not yet
+	/// active.
+	pub fn sync_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.repository_blocks_mutation(cx) {
+			return;
+		}
+		if !self.session.needs_sync() {
+			self.set_status("The system already matches the configuration.", cx);
+			return;
+		}
+		match self.session.sync() {
+			Some(label) => {
+				window.push_notification(Notification::info(format!("Started: {label}")), cx);
+				self.set_page(Page::Build, window, cx);
+				self.set_status(format!("{label}..."), cx);
+			}
+			None => self.set_status("Wait for the running rebuild before syncing.", cx),
+		}
+	}
+
 	pub fn cancel_build(&mut self, cx: &mut Context<Self>) {
 		if self.session.cancel_build() {
 			self.set_status("Cancelling the rebuild...", cx);
@@ -1114,6 +1139,24 @@ impl NixboxApp {
 		self.session.engine.config.close_button = shown;
 		let state = if shown { "shown" } else { "hidden" };
 		self.save_config(format!("Close button {state}."), cx);
+	}
+
+	/// Takes effect for the next batch the queue writes.
+	pub fn set_quick_install(&mut self, enabled: bool, cx: &mut Context<Self>) {
+		self.session.engine.config.quick_install = enabled;
+		let state = if enabled { "on" } else { "off" };
+		self.save_config(format!("Quick install {state}."), cx);
+	}
+
+	/// Takes effect the next time each managed file is written, so it never
+	/// edits the configuration on its own.
+	pub fn set_nix_format(&mut self, format: NixFormat, cx: &mut Context<Self>) {
+		self.session.engine.config.nix_format = format;
+		let indent = match format.indent {
+			IndentStyle::Tabs => "tabs".to_string(),
+			IndentStyle::Spaces => format!("{} spaces", format.indent_width),
+		};
+		self.save_config(format!("Managed Nix files indent with {indent}."), cx);
 	}
 
 	pub fn set_dendritic_detection(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -1837,8 +1880,7 @@ mod tests {
 			assert!(
 				(close.right() - px(1172.)).abs() < px(1.)
 					&& ((close.top() + close.bottom()) / 2. - (first.top() + first.bottom()) / 2.)
-						.abs()
-						< px(1.),
+						.abs() < px(1.),
 				"The close button sits at the right, vertically centered with the tabs: {close:?}"
 			);
 			app.update(cx, |app, cx| {
@@ -1886,6 +1928,82 @@ mod tests {
 		})
 		.expect("window");
 	}
+	#[gpui_kit::test]
+	async fn nix_format_settings_save_indent_width_and_blank_lines(cx: &mut TestAppContext) {
+		use nixbox_config::{IndentStyle, NixFormat};
+
+		if !nixbox_core::test_support::in_isolated_settings(
+			"app::tests::nix_format_settings_save_indent_width_and_blank_lines",
+		) {
+			return;
+		}
+
+		cx.update(gpui_kit::init);
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let (session, build_rx) = Session::new(Engine::from_parts(
+			Config::default(),
+			Manifest::default(),
+			Manifest::default(),
+			Vec::new(),
+		));
+		let handle = cx.open_window(size(px(1180.), px(1400.)), |window, cx| {
+			let app = cx.new(|cx| {
+				let mut app = NixboxApp::new(
+					session.without_persistence(),
+					build_rx,
+					runtime.handle().clone(),
+					window,
+					cx,
+				);
+				app.page = Page::Settings;
+				app
+			});
+			Root::new(app, window, cx)
+		});
+
+		cx.update_window(handle.into(), |_, window, cx| {
+			window.render_frame(cx);
+			window
+				.within("nix-indent-width")
+				.click("nix-indent-width-2", cx);
+			assert!(!nixbox_config::settings_path().unwrap().exists());
+
+			window.within("nix-indent").click("spaces", cx);
+			assert_eq!(
+				Config::load_or_default().unwrap().nix_format,
+				NixFormat {
+					indent: IndentStyle::Spaces,
+					..NixFormat::default()
+				}
+			);
+			window
+				.within("nix-indent-width")
+				.click("nix-indent-width-2", cx);
+			window
+				.within("nix-blank-lines")
+				.click("nix-blank-lines-0", cx);
+			let spaces = NixFormat {
+				indent: IndentStyle::Spaces,
+				indent_width: 2,
+				max_blank_lines: 0,
+			};
+			assert_eq!(Config::load_or_default().unwrap().nix_format, spaces);
+
+			window.within("nix-indent").click("tabs", cx);
+			assert_eq!(
+				Config::load_or_default().unwrap().nix_format,
+				NixFormat {
+					indent: IndentStyle::Tabs,
+					..spaces
+				}
+			);
+		})
+		.unwrap();
+	}
+
 	#[gpui_kit::test]
 	async fn configuration_picker_renders_choices_and_blocks_queued_target_changes(
 		cx: &mut TestAppContext,

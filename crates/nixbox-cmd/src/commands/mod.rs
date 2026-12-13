@@ -4,6 +4,7 @@ pub mod apply;
 pub mod commit;
 pub mod completions;
 pub mod config;
+pub mod config_migrate;
 pub mod doctor;
 pub mod flake;
 pub mod install;
@@ -15,6 +16,7 @@ pub mod resume;
 pub mod scan;
 pub mod search;
 pub mod status;
+pub mod sync;
 pub mod telemetry;
 pub mod update;
 

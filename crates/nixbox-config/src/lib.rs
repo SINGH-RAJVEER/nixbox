@@ -113,6 +113,77 @@ impl Target {
 	}
 }
 
+/// How managed Nix files indent nested code.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndentStyle {
+	#[default]
+	Tabs,
+	Spaces,
+}
+
+impl IndentStyle {
+	pub const ALL: [IndentStyle; 2] = [IndentStyle::Tabs, IndentStyle::Spaces];
+
+	pub fn label(self) -> &'static str {
+		match self {
+			IndentStyle::Tabs => "Tabs",
+			IndentStyle::Spaces => "Spaces",
+		}
+	}
+
+	/// The stored, kebab-case spelling.
+	pub fn name(self) -> &'static str {
+		match self {
+			IndentStyle::Tabs => "tabs",
+			IndentStyle::Spaces => "spaces",
+		}
+	}
+
+	pub fn from_name(name: &str) -> Option<Self> {
+		Self::ALL.into_iter().find(|style| style.name() == name)
+	}
+}
+
+/// Formatting applied to every Nix file nixbox writes and owns. Files the
+/// user owns, such as `flake.nix` or `configuration.nix`, are never
+/// reformatted.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct NixFormat {
+	pub indent: IndentStyle,
+	/// Spaces per level when `indent` is `spaces`. Tabs ignore it.
+	pub indent_width: u8,
+	/// The most consecutive blank lines kept.
+	pub max_blank_lines: u8,
+}
+
+impl NixFormat {
+	pub const INDENT_WIDTHS: std::ops::RangeInclusive<u8> = 1..=8;
+	pub const MAX_BLANK_LINES: std::ops::RangeInclusive<u8> = 0..=3;
+
+	/// The text of one indentation level.
+	pub fn unit(&self) -> String {
+		match self.indent {
+			IndentStyle::Tabs => "\t".to_string(),
+			IndentStyle::Spaces => " ".repeat(usize::from(
+				self.indent_width
+					.clamp(*Self::INDENT_WIDTHS.start(), *Self::INDENT_WIDTHS.end()),
+			)),
+		}
+	}
+}
+
+impl Default for NixFormat {
+	fn default() -> Self {
+		Self {
+			indent: IndentStyle::Tabs,
+			indent_width: 4,
+			max_blank_lines: 1,
+		}
+	}
+}
+
 const MAX_RECENT_SEARCHES: usize = 20;
 pub const DEFAULT_CHANNEL: &str = "nixpkgs-26.05";
 
@@ -154,12 +225,22 @@ pub struct Config {
 	/// Discover native flake-parts modules instead of conventional entry files.
 	#[serde(default = "default_dendritic_detection")]
 	pub dendritic_detection: bool,
+	/// Add and remove packages with `nix profile` straight away, writing them
+	/// to the configuration but leaving the rebuild for an explicit sync.
+	#[serde(default)]
+	pub quick_install: bool,
+	/// Enable the experimental configuration migration preview.
+	#[serde(default)]
+	pub config_migration: bool,
 	/// Desktop keyboard overrides. Missing actions use their defaults; empty lists disable them.
 	#[serde(default)]
 	pub gui_shortcuts: BTreeMap<String, Vec<String>>,
 	/// Optional usage collection. Only explicit consent changes may persist this field.
 	#[serde(default)]
 	pub telemetry: TelemetrySettings,
+	/// Formatting for the Nix files nixbox manages.
+	#[serde(default)]
+	pub nix_format: NixFormat,
 	#[serde(default)]
 	pub recent_searches: Vec<String>,
 	/// The configuration directory nixbox edits and rebuilds. `None` uses
@@ -226,8 +307,11 @@ impl Default for Config {
 			tab_labels: TabLabels::default(),
 			close_button: default_close_button(),
 			dendritic_detection: default_dendritic_detection(),
+			quick_install: false,
+			config_migration: false,
 			gui_shortcuts: BTreeMap::new(),
 			telemetry: TelemetrySettings::default(),
+			nix_format: NixFormat::default(),
 			recent_searches: Vec::new(),
 			config_dir: None,
 			home_manager_main_file: None,
@@ -288,8 +372,19 @@ impl Config {
 		self.managed_file_for(self.target)
 	}
 
-	/// Returns the managed packages file for an arbitrary target.
+	/// Returns the file that holds `target`'s packages. In a conventional
+	/// configuration that is the user's own main file; a dendritic layout
+	/// keeps them in a generated module.
 	pub fn managed_file_for(&self, target: Target) -> PathBuf {
+		if self.native_modules_dir.is_none() {
+			return self.main_file_for(target);
+		}
+		self.legacy_managed_file_for(target)
+	}
+
+	/// The generated package module older releases wrote at the
+	/// configuration root, and dendritic layouts still use.
+	pub fn legacy_managed_file_for(&self, target: Target) -> PathBuf {
 		match target {
 			Target::HomeManager => self
 				.generated_dir_for(target)
@@ -343,8 +438,19 @@ impl Config {
 		}
 	}
 
-	/// Returns the generated module that sets package options for `target`.
+	/// Returns the file nixbox writes `target`'s package options into: the
+	/// main file in a conventional configuration, a generated module in a
+	/// dendritic layout.
 	pub fn settings_file_for(&self, target: Target) -> PathBuf {
+		if self.native_modules_dir.is_none() {
+			return self.main_file_for(target);
+		}
+		self.legacy_settings_file_for(target)
+	}
+
+	/// The generated settings module older releases wrote, and dendritic
+	/// layouts still use.
+	pub fn legacy_settings_file_for(&self, target: Target) -> PathBuf {
 		match target {
 			Target::HomeManager => self
 				.generated_dir_for(target)
@@ -352,6 +458,15 @@ impl Config {
 			Target::NixosSystem => self
 				.generated_dir_for(target)
 				.join("nixbox-system-settings.nix"),
+		}
+	}
+
+	/// Returns the module that declares the independent package profile for
+	/// a target whose packages live in its main file.
+	pub fn profile_module_for(&self, target: Target) -> PathBuf {
+		match target {
+			Target::HomeManager => self.config_root().join("nixbox-home-profile.nix"),
+			Target::NixosSystem => self.config_root().join("nixbox-system-profile.nix"),
 		}
 	}
 
@@ -457,6 +572,21 @@ pub fn default_config_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn nix_format_reads_snake_case_keys_and_fills_missing_ones() {
+		let config: Config = serde_json::from_str(
+			r#"{"channel":"x","target":"nixos-system","nix_format":{"indent":"spaces","indent_width":2}}"#,
+		)
+		.expect("settings with a partial nix_format");
+		assert_eq!(config.nix_format.indent, IndentStyle::Spaces);
+		assert_eq!(config.nix_format.indent_width, 2);
+		assert_eq!(config.nix_format.max_blank_lines, 1);
+		assert_eq!(config.nix_format.unit(), "  ");
+		let legacy: Config = serde_json::from_str(r#"{"channel":"x","target":"nixos-system"}"#)
+			.expect("settings without nix_format");
+		assert_eq!(legacy.nix_format, NixFormat::default());
+	}
 
 	#[test]
 	fn default_config_is_nixos_on_nixpkgs_with_default_theme() {
