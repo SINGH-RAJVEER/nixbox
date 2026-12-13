@@ -21,6 +21,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  vm:
+    name: NixOS upgrade and CLI
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM for Nix builders
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - uses: cachix/install-nix-action@3c6342b75005b9cc7c7d4069c3e9179247c89012 # v31
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            max-jobs = 1
+      - name: Boot the guest and exercise the packaged binaries
+        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.{upgrade,cli}
+
   prepare:
     name: Select release channel
     runs-on: ubuntu-latest
