@@ -374,6 +374,12 @@ impl Module {
 		}
 		let (with_pkgs, list) = match unparen(value.clone()) {
 			ast::Expr::List(list) => (false, list),
+			ast::Expr::Apply(call) if call.lambda()?.to_string() == "lib.mkBefore" => {
+				let ast::Expr::List(list) = call.argument()? else {
+					return None;
+				};
+				(false, list)
+			}
 			ast::Expr::With(with) => {
 				let namespace = with.namespace().map(unparen)?;
 				let ast::Expr::Ident(ident) = namespace else {

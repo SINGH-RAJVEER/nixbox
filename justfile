@@ -106,7 +106,8 @@ vm-clean:
 
 # Run the automated VM check
 vm-test:
-	nix build --no-link --print-build-logs ".#checks.$(nix eval --raw --impure --expr builtins.currentSystem).cli"
+	system=$(nix eval --raw --impure --expr builtins.currentSystem); \
+		nix build --max-jobs 1 --no-link --print-build-logs ".#checks.$system.upgrade" ".#checks.$system.cli"
 
 # ── Dev ────────────────────────────────────────────────────────────────────────
 
