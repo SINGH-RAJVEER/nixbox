@@ -103,7 +103,7 @@ Installing a package that your target entry file already declares, through the s
 
 The Installed tab lists every flake output in the configuration and removes one at a time: see the Installed section of the user guide. Every dedicated line declaring the output is deleted from your entry file, whether NixBox or you wrote it.
 
-`nixbox-cli flake remove <owner>/<repository>` drops all of the repository's NixBox lines at once.
+`nixbox-cli flake remove <owner>/<repository>` drops all of the repository's lines from the generated module at once.
 
 Either way, NixBox then removes the root input only when nothing else uses it: the input stays when the flake's outputs mention it, another input `follows` it, or any `.nix` file under the configuration root other than `flake.nix` still references `inputs.<input>`. An input you declared yourself and also use in `home.nix` therefore survives removal of the nixbox-managed copy.
 

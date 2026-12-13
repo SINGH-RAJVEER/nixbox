@@ -11,7 +11,12 @@ use crate::{Config, TelemetrySettings};
 pub(crate) fn load(path: &Path) -> Result<Config> {
 	let raw = match fs::read_to_string(path) {
 		Ok(raw) => raw,
-		Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Config::default()),
+		Err(error) if error.kind() == ErrorKind::NotFound => {
+			return Ok(Config {
+				telemetry: TelemetrySettings::fresh_install(),
+				..Config::default()
+			});
+		}
 		Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
 	};
 	serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))
@@ -22,16 +27,26 @@ pub(crate) fn save(path: &Path, config: &Config) -> Result<()> {
 	let _lock = lock(&path)?;
 	let mut saved = config.clone();
 	// A theme/search save from a stale instance must never change consent.
-	// A missing settings file is also an opt-out, even if the snapshot was enabled.
-	saved.telemetry = load(&path)?.telemetry;
+	saved.telemetry = if !path.exists() && config.telemetry.revision != 0 {
+		TelemetrySettings::default()
+	} else {
+		load(&path)?.telemetry
+	};
 	write(&path, &saved)
 }
 
 pub(crate) fn set_telemetry_enabled(path: &Path, enabled: bool) -> Result<TelemetrySettings> {
+	update_telemetry(path, |settings| settings.changed(enabled))
+}
+
+pub(crate) fn update_telemetry(
+	path: &Path,
+	change: impl FnOnce(TelemetrySettings) -> Result<TelemetrySettings>,
+) -> Result<TelemetrySettings> {
 	let path = write_path(path)?;
 	let _lock = lock(&path)?;
 	let mut saved = load(&path)?;
-	saved.telemetry = saved.telemetry.changed(enabled)?;
+	saved.telemetry = change(saved.telemetry)?;
 	write(&path, &saved)?;
 	Ok(saved.telemetry)
 }
@@ -91,6 +106,36 @@ mod tests {
 	use std::sync::{Arc, Barrier};
 
 	use super::*;
+
+	#[test]
+	fn fresh_defaults_and_legacy_opt_out_are_distinct() {
+		let directory = tempfile::tempdir().expect("test directory");
+		let path = directory.path().join("settings.json");
+		let fresh = load(&path).expect("fresh settings").telemetry;
+		assert!(fresh.enabled && fresh.app_starts);
+		assert!(!fresh.activation_outcomes);
+		save(&path, &Config::default()).expect("save fresh defaults");
+		assert_eq!(load(&path).expect("saved settings").telemetry, fresh);
+
+		for raw in [
+			r#"{"channel":"stable","target":"nixos-system"}"#,
+			r#"{"channel":"stable","target":"nixos-system","telemetry":{"enabled":false,"consent_version":4,"revision":2}}"#,
+		] {
+			fs::write(&path, raw).expect("legacy settings");
+			let legacy = load(&path).expect("read legacy settings").telemetry;
+			assert!(!legacy.enabled);
+			let changed = update_telemetry(&path, |settings| {
+				settings.with_category(crate::TelemetryCategory::ActivationOutcomes, true)
+			})
+			.expect("save category");
+			assert!(!changed.enabled);
+			assert!(changed.activation_outcomes);
+			let enabled = set_telemetry_enabled(&path, true).expect("enable master");
+			assert!(enabled.enabled && enabled.activation_outcomes);
+			let disabled = set_telemetry_enabled(&path, false).expect("disable master");
+			assert!(!disabled.enabled && disabled.activation_outcomes);
+		}
+	}
 
 	#[test]
 	fn ordinary_saves_cannot_enable_collection_or_restore_deleted_consent() {
@@ -165,7 +210,7 @@ mod tests {
 	fn a_failed_consent_write_keeps_saved_consent_unchanged() {
 		let directory = tempfile::tempdir().expect("test directory");
 		let path = directory.path().join("settings.json");
-		save(&path, &Config::default()).expect("initial settings");
+		set_telemetry_enabled(&path, false).expect("initial opt-out");
 		fs::remove_file(path.with_extension("lock")).expect("remove unlocked file");
 		fs::create_dir(path.with_extension("lock")).expect("block writes");
 		assert!(set_telemetry_enabled(&path, true).is_err());
@@ -227,8 +272,7 @@ mod tests {
 			fs::metadata(&destination)
 				.expect("metadata")
 				.permissions()
-				.mode()
-				& 0o777,
+				.mode() & 0o777,
 			0o600
 		);
 	}

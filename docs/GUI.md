@@ -31,13 +31,13 @@ To compile and run the native GUI from a checkout, use `just gui`. This command 
 
 The equivalent command is `devenv shell -- cargo run -p nixbox --features native`. Without `--features native`, Cargo builds the launcher for the tagged release, so it runs the published code rather than the checkout's code.
 
-The Nightly flake package tries the system graphics drivers first. If the renderer cannot initialize for the first window, NixBox starts again with Lavapipe, a CPU Vulkan driver built from the same nixpkgs as the GUI. Software rendering still requires a Wayland or X11 session and can be slower. To start directly in software mode, use:
+The flake packages, stable from 0.5.3 and Nightly, try the system graphics drivers first. If the renderer cannot initialize for the first window, NixBox starts again with Lavapipe, a CPU Vulkan driver built from the same nixpkgs as the GUI. Software rendering still requires a Wayland or X11 session and can be slower. To start directly in software mode, use:
 
 ```sh
-nix run github:SINGH-RAJVEER/nixbox#nixbox-nightly -- --software-rendering
+nix run github:SINGH-RAJVEER/nixbox -- --software-rendering
 ```
 
-The published stable 0.5.1 package and ordinary Cargo builds lack the bundled driver. See [GUI startup troubleshooting](TROUBLESHOOTING.md#the-desktop-gui-does-not-open) for those builds.
+Stable packages before 0.5.3 and ordinary Cargo builds lack the bundled driver. See [GUI startup troubleshooting](TROUBLESHOOTING.md#the-desktop-gui-does-not-open) for those builds.
 
 To install it through your own flake, add `inputs.nixbox.url = "github:SINGH-RAJVEER/nixbox";` and include `nixbox.packages.${pkgs.stdenv.hostPlatform.system}.default` in `environment.systemPackages` or `home.packages`. Here `nixbox` is the input available in the enclosing `outputs` function. The package wraps the binary with `gh`, `git`, and `nix` on `PATH`, and the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`.
 
@@ -130,7 +130,7 @@ Bindings persist as `gui_shortcuts` overrides in `settings.json` and take effect
 
 ## Optional usage data
 
-Settings includes **Share basic usage data**, defaulting to Off. It shows the disclosure, effective status, recipient, and **Copy example report**, which copies a synthetic JSON payload without collecting or sending anything. The shared recipient is `https://telemetry.rajveer.tech/v1/telemetry`; On explicitly saves consent, while debug, CI, and VM builds continue to suppress delivery. The Off control remains available during rebuilds and repository operations. Data is limited to release/interface/platform counters and completed activation outcomes; no IDs, searches, package names, configuration contents, or logs are sent. See [Optional telemetry](TELEMETRY_PLAN.md).
+Under **Settings > Privacy**, **Usage data** is the master switch. **App starts** defaults on for fresh installs, and **Rebuild outcomes** defaults off. Turn Usage data off to stop both categories. The master switch stays available during rebuilds and repository operations. The page shows the effective status and recipient. **Copy example report** copies a synthetic payload offline. See [Optional telemetry](TELEMETRY_PLAN.md).
 
 ## Configuration location
 

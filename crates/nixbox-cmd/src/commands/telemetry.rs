@@ -25,6 +25,8 @@ pub fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 					"{}",
 					serde_json::to_string_pretty(&serde_json::json!({
 						"saved_enabled": consent.enabled,
+						"app_starts": consent.app_starts,
+						"activation_outcomes": consent.activation_outcomes,
 						"effective_status": telemetry::status(consent),
 						"recipient": telemetry::RECIPIENT,
 						"disclosure": telemetry::DISCLOSURE,
@@ -32,8 +34,10 @@ pub fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 				);
 			} else {
 				println!(
-					"Saved consent: {}\nCollection: {}\nRecipient: {}\n\n{}",
+					"Usage data enabled: {}\nApp starts: {}\nRebuild outcomes: {}\nCollection: {}\nRecipient: {}\n\n{}",
 					consent.enabled,
+					consent.app_starts,
+					consent.activation_outcomes,
 					telemetry::status_label(consent),
 					telemetry::RECIPIENT.unwrap_or("not configured"),
 					telemetry::DISCLOSURE

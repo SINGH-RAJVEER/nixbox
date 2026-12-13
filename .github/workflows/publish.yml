@@ -364,6 +364,27 @@ jobs:
             exit 1
           done
 
+      - name: Publish the stable GitHub release
+        if: needs.prepare.outputs.channel == 'stable' && steps.release_ref.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then exit 0; fi
+          awk -v version="$RELEASE_VERSION" '
+            $1 == "##" {
+              if (found) exit
+              found = ($2 == version)
+              next
+            }
+            found { print }
+          ' docs/RELEASE_NOTES.md > release-notes.md
+          notes=(--generate-notes)
+          if grep -q '[^[:space:]]' release-notes.md; then notes=(--notes-file release-notes.md); fi
+          gh release create "$RELEASE_TAG" --verify-tag --title "NixBox $RELEASE_TAG" --latest "${notes[@]}"
+
       - name: Update the Nightly GitHub prerelease
         if: needs.prepare.outputs.channel == 'nightly' && steps.release_ref.outputs.publish == 'true'
         env:

@@ -164,7 +164,7 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			use nixbox_core::telemetry;
 			let consent = app.session.engine.config.telemetry;
 			let mut labels = vec![
-				option_label("Off", !consent.enabled),
+				option_label("Off (all usage data)", !consent.enabled),
 				option_label(
 					if telemetry::RECIPIENT.is_some() {
 						"On"
@@ -173,6 +173,8 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 					},
 					consent.enabled,
 				),
+				option_label("App starts", consent.app_starts),
+				option_label("Rebuild outcomes", consent.activation_outcomes),
 				"  View synthetic example report".into(),
 				String::new(),
 			];
@@ -185,7 +187,7 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 				),
 				68,
 			));
-			(" Share basic usage data ", labels, selected)
+			(" Usage data ", labels, selected)
 		}
 		SettingsPage::Experimental => {
 			let mut labels = vec![
