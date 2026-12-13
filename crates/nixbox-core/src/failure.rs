@@ -78,7 +78,11 @@ pub fn remedies(engine: &Engine, failed: &FailedRebuild) -> Vec<Remedy> {
 }
 
 /// The nixpkgs settings that let the refused package evaluate.
-fn allow_changes(engine: &Engine, scope: Target, kind: &FailureKind) -> Option<Vec<OptionChange>> {
+pub(crate) fn allow_changes(
+	engine: &Engine,
+	scope: Target,
+	kind: &FailureKind,
+) -> Option<Vec<OptionChange>> {
 	let flag = |name: &str| OptionChange {
 		path: config_path(name),
 		value: Some(SettingValue::Bool(true)),

@@ -4,6 +4,12 @@ When a rebuild fails, NixBox reads the errors Nix printed and, for the failures 
 
 Status: the classifier, the remedies, and the `Session` API are implemented in `nixbox-nix` and `nixbox-core`. The terminal UI, the desktop GUI, and the CLI do not offer the remedies yet; they still show the failure as plain text.
 
+## Before a rebuild
+
+- Before switching a flake configuration, NixBox dry-runs its build. This catches evaluation failures before anything is built or activated, and reports managed package derivations that need a local build. Set `preflight_eval` to `false` in `settings.json`, or run `nixbox-cli config set preflight-eval false`, to skip the dry run and the update check below.
+- The store space check warns when the filesystem containing `/nix/store` has less than 2 GiB free.
+- A full flake update checks the selected configurations against the new lock before switching. If a check fails, NixBox reports managed packages it can identify as refused or missing and restores the previous lock.
+
 ## Recognised failures
 
 NixBox classifies the last `error:` paragraph of each error Nix reports during the rebuild. A derivation whose own builder failed is preferred over the derivations that only failed because a dependency did.
