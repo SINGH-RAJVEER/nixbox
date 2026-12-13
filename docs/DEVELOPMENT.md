@@ -309,6 +309,8 @@ Before merging a stable release into `master`:
 6. Inspect the Jujutsu diff and commit only the intended release files.
 7. Merge the verified `dev` commit into `master` through the project's normal review workflow.
 
+Pull requests into `master` must come from `dev`. The `Require dev as the source branch` check in `.github/workflows/master-source.yml` fails for any other source branch, and the `master` ruleset requires it, so every change ships in a nightly before it reaches stable. Prepare stable promotions, including the version bump and the `stable-source` pin, on `dev`.
+
 `.github/workflows/publish.yml` runs on pushes and pull requests for `master` and `dev`. A preparation job chooses stable for `master` and nightly for `dev`. For nightly builds it uses the source commit's UTC timestamp and workflow run number, then every check and publish job applies the corresponding exact Cargo version. Both identifiers stay fixed across retries. The preparation job rejects nightly manifests on `master` until explicitly promoted with `--stable`.
 
 The `nix` job installs Nix and builds the lightweight `checks.x86_64-linux.build-jobs` and `checks.x86_64-linux.release-channels` checks against the locked nixpkgs revision. The channel check verifies versions, separate source trees, the stable GUI default, app targets, and overlay aliases.
