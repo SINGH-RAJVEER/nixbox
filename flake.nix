@@ -8,7 +8,7 @@
 	};
 	inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 	inputs.stable-source = {
-		url = "github:SINGH-RAJVEER/nixbox/source-v0.5.3";
+		url = "github:SINGH-RAJVEER/nixbox/source-v0.5.4";
 		flake = false;
 	};
 
