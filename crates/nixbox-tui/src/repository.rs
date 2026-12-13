@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use nixbox_core::vcs::{Backend, Repository, Review, Vcs, Visibility};
+use nixbox_core::vcs::{Backend, Repository, Review, Snapshot, Vcs, Visibility};
 use ratatui::{
 	Frame,
 	layout::{Constraint, Layout, Rect},
@@ -195,14 +195,6 @@ pub(crate) struct Outcome {
 	snapshot: Result<Snapshot, String>,
 }
 
-#[derive(Debug, Clone)]
-struct Snapshot {
-	repository: Option<Repository>,
-	origin: Option<String>,
-	suggestion: String,
-	review: Result<Option<Review>, String>,
-}
-
 #[cfg(test)]
 impl Outcome {
 	/// A refresh that found no repository.
@@ -272,7 +264,9 @@ fn start(app: &mut App, tx: &mpsc::Sender<AppEvent>, action: Action) {
 			let vcs = Vcs::new(&config).map_err(|error| format!("{error:#}"))?;
 			let notice = run(&vcs, action).map_err(|error| format!("{error:#}"));
 			let committed = committing && notice.is_ok();
-			let snapshot = snapshot(&vcs, message.as_deref()).map_err(|error| format!("{error:#}"));
+			let snapshot = vcs
+				.snapshot(message.as_deref())
+				.map_err(|error| format!("{error:#}"));
 			Ok(Outcome {
 				notice,
 				committed,
@@ -312,27 +306,6 @@ fn run(vcs: &Vcs, action: Action) -> anyhow::Result<String> {
 			vcs.create_remote(&name, visibility)?;
 			format!("Created {name} and added it as origin. Nothing pushed.")
 		}
-	})
-}
-
-fn snapshot(vcs: &Vcs, message: Option<&str>) -> anyhow::Result<Snapshot> {
-	let repository = vcs.detect()?;
-	let suggestion = vcs.suggested_message()?;
-	let (origin, review) = if repository.is_some() {
-		(
-			vcs.origin()?,
-			vcs.review(message)
-				.map(Some)
-				.map_err(|error| format!("{error:#}")),
-		)
-	} else {
-		(None, Ok(None))
-	};
-	Ok(Snapshot {
-		repository,
-		origin,
-		suggestion,
-		review,
 	})
 }
 
@@ -1284,7 +1257,7 @@ mod tests {
 			Ok(Outcome {
 				notice: Ok("Review refreshed.".into()),
 				committed: false,
-				snapshot: Ok(snapshot(&vcs, None).unwrap()),
+				snapshot: Ok(vcs.snapshot(None).unwrap()),
 			}),
 		);
 		let generated = app.repository.message.text.clone();

@@ -1017,46 +1017,27 @@ fn byte_offset(value: &str, index: usize) -> usize {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use gpui_kit::component::Root;
 	use gpui_kit::test::TestWindowExt as _;
 	use gpui_kit::{AnyWindowHandle, TestAppContext, px, size};
-	use nixbox_core::{Engine, Session};
 	use nixbox_nix::{manifest::Manifest, search::SearchHit};
 
 	fn open(
 		cx: &mut TestAppContext,
 		mode: InputMode,
 	) -> (Entity<NixboxApp>, AnyWindowHandle, tokio::runtime::Runtime) {
-		cx.update(gpui_kit::init);
-		cx.update(crate::app::bind_keys);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, rx) = Session::new(Engine::from_parts(
+		let (app, handle, runtime) = crate::app::tests::open(
+			cx,
 			Config {
 				input_mode: mode,
 				..Config::default()
 			},
 			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let mut entity = None;
-		let window = cx
-			.open_window(size(px(1180.), px(760.)), |window, cx| {
-				let app =
-					cx.new(|cx| NixboxApp::new(session, rx, runtime.handle().clone(), window, cx));
-				entity = Some(app.clone());
-				Root::new(app, window, cx)
-			})
-			.into();
+			size(px(1180.), px(760.)),
+		);
+		let window = handle.into();
 		cx.update_window(window, |_, window, cx| window.render_frame(cx))
 			.expect("render");
-		(entity.expect("app"), window, runtime)
+		(app, window, runtime)
 	}
 
 	#[test]

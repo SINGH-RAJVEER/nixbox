@@ -184,7 +184,6 @@ impl Default for NixFormat {
 	}
 }
 
-const MAX_RECENT_SEARCHES: usize = 20;
 pub const DEFAULT_CHANNEL: &str = "nixpkgs-26.05";
 
 /// The public build stamp for a nightly or the Cargo version for a stable release.
@@ -358,21 +357,6 @@ impl Config {
 		}
 	}
 
-	/// Pushes a query to the front of recent_searches, dedups, caps the list.
-	pub fn push_recent(&mut self, query: String) {
-		let trimmed = query.trim().to_string();
-		if trimmed.is_empty() {
-			return;
-		}
-		self.recent_searches.retain(|q| q != &trimmed);
-		self.recent_searches.insert(0, trimmed);
-		if self.recent_searches.len() > MAX_RECENT_SEARCHES {
-			self.recent_searches.truncate(MAX_RECENT_SEARCHES);
-		}
-	}
-}
-
-impl Config {
 	/// Root of the configuration managed by nixbox, independent of the target.
 	pub fn config_root(&self) -> PathBuf {
 		config_dir_from_env()
@@ -629,29 +613,6 @@ mod tests {
 		assert_eq!(Target::HomeManager.tag(), "hm");
 		assert_eq!(Target::NixosSystem.label(), "nixos");
 		assert_eq!(Target::NixosSystem.tag(), "nixos");
-	}
-
-	#[test]
-	fn push_recent_trims_deduplicates_and_moves_to_front() {
-		let mut cfg = Config::default();
-		cfg.push_recent(" ripgrep ".into());
-		cfg.push_recent("fd".into());
-		cfg.push_recent("ripgrep".into());
-		cfg.push_recent("   ".into());
-
-		assert_eq!(cfg.recent_searches, vec!["ripgrep", "fd"]);
-	}
-
-	#[test]
-	fn push_recent_caps_history() {
-		let mut cfg = Config::default();
-		for i in 0..25 {
-			cfg.push_recent(format!("pkg-{i}"));
-		}
-
-		assert_eq!(cfg.recent_searches.len(), 20);
-		assert_eq!(cfg.recent_searches.first().unwrap(), "pkg-24");
-		assert_eq!(cfg.recent_searches.last().unwrap(), "pkg-5");
 	}
 
 	#[test]

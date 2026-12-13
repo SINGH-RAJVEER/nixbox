@@ -318,40 +318,6 @@ pub enum RepositoryAction {
 	},
 }
 
-struct Snapshot {
-	repository: Option<Repository>,
-	origin: Option<String>,
-	suggestion: String,
-	review: std::result::Result<Option<Review>, String>,
-	diff: Arc<Diff>,
-}
-
-fn snapshot(vcs: &Vcs, message: Option<&str>) -> Result<Snapshot> {
-	let repository = vcs.detect()?;
-	let suggestion = vcs.suggested_message()?;
-	let (origin, review) = if repository.is_some() {
-		(
-			vcs.origin()?,
-			vcs.review(message)
-				.map(Some)
-				.map_err(|error| format!("{error:#}")),
-		)
-	} else {
-		(None, Ok(None))
-	};
-	let diff = match &review {
-		Ok(Some(review)) => Arc::new(Diff::parse(review.diff())),
-		_ => Arc::default(),
-	};
-	Ok(Snapshot {
-		repository,
-		origin,
-		suggestion,
-		review,
-		diff,
-	})
-}
-
 /// Follow updated suggestions only while the draft still matches generated text.
 fn follows_suggestion(draft: &str, generated: &str) -> bool {
 	draft == generated
@@ -504,7 +470,16 @@ impl NixboxApp {
 			})();
 			// Keep action success visible even if a subsequent refresh fails.
 			let notice = result.map_err(|error| format!("{error:#}"));
-			let snapshot = snapshot(&vcs, message.as_deref()).map_err(|error| format!("{error:#}"));
+			let snapshot = vcs
+				.snapshot(message.as_deref())
+				.map(|snapshot| {
+					let diff = match &snapshot.review {
+						Ok(Some(review)) => Arc::new(Diff::parse(review.diff())),
+						_ => Arc::default(),
+					};
+					(snapshot, diff)
+				})
+				.map_err(|error| format!("{error:#}"));
 			Ok::<_, String>((notice, snapshot))
 		});
 		self.repository.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -522,7 +497,7 @@ impl NixboxApp {
 							format!("Repository operation failed: {error}")
 						});
 						match snapshot {
-							Ok(snapshot) => {
+							Ok((snapshot, diff)) => {
 								this.repository.loaded = true;
 								this.repository.backend =
 									snapshot.repository.as_ref().map(|repo| repo.backend);
@@ -547,14 +522,12 @@ impl NixboxApp {
 														.files
 														.get(index)?
 														.path;
-													snapshot
-														.diff
-														.files
+													diff.files
 														.iter()
 														.position(|file| &file.path == path)
 												});
 											this.repository.review = review;
-											this.repository.diff = snapshot.diff;
+											this.repository.diff = diff;
 											this.repository.focused = focused;
 										}
 										Ok(_) => {}

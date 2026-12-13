@@ -61,7 +61,7 @@ The complete shape is:
 | `telemetry.consent_version` | `4` for fresh installs | Version of the collection disclosure. Older consent versions need renewal. |
 | `telemetry.revision` | `0` | Local counter advanced by explicit consent changes, so queued work can detect a disable/enable cycle. It is never part of a report. |
 | `config_dir` | `null` | Optional configuration root. `null` uses `~/.config/nixos`; `NIXBOX_CONFIG_DIR` overrides it. |
-| `recent_searches` | `[]` | The schema can retain up to 20 non-empty package queries, newest first, with duplicates moved to the front. The current TUI neither adds queries to this field nor displays a recent-search screen. |
+| `recent_searches` | `[]` | Retained for compatibility with older settings. No frontend records or displays search history. |
 | `home_manager_main_file` | `null` | Optional absolute or relative path to the Home Manager file that NixBox reads and edits for a conventional Home Manager configuration. |
 | `nixos_main_file` | `null` | Optional absolute or relative path to the NixOS file that NixBox reads and edits for a conventional NixOS configuration. |
 
