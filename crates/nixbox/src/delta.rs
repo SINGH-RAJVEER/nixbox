@@ -21,12 +21,6 @@
 //! DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 //! OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 //! USE OR OTHER DEALINGS IN THE SOFTWARE.
-//!
-//! Delta pairs each removed line with the first sufficiently similar added line of the
-//! same change block, aligns the two token by token, and emphasizes the
-//! tokens that differ. The pairing and alignment below follow delta's
-//! defaults: `\w+` tokens, a maximum line distance of 0.6, and no
-//! highlighting for lines longer than 512 bytes.
 
 use std::cmp::max;
 use std::collections::VecDeque;
@@ -37,27 +31,18 @@ use regex::Regex;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// Delta's `--word-diff-regex` default.
 static TOKENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("token regex"));
 
-/// Delta's `--max-line-distance` default: pairs further apart stay unpaired.
 const MAX_LINE_DISTANCE: f64 = 0.6;
 
-/// Delta's `--max-line-length` default. Longer lines are not aligned.
 const MAX_LINE_LENGTH: usize = 512;
 
-/// Alignment is quadratic in tokens and pairing is quadratic in lines, so a
-/// block larger than this many candidate pairs is shown without emphasis.
 const MAX_PAIRS: usize = 64 * 64;
 
-/// Bound the total alignment work even for punctuation-heavy short lines.
 const MAX_CELLS: usize = 2_000_000;
 
-/// Emphasized byte ranges for each line of one side of a change block.
 pub type Emphasis = Vec<Vec<Range<usize>>>;
 
-/// Byte ranges to emphasize in each removed and each added line of one
-/// change block, a run of removed lines directly followed by added lines.
 pub fn emphasis(minus: &[&str], plus: &[&str]) -> (Emphasis, Emphasis) {
 	let none = || (vec![Vec::new(); minus.len()], vec![Vec::new(); plus.len()]);
 	let too_long = |line: &&str| line.len() > MAX_LINE_LENGTH;
@@ -101,8 +86,6 @@ enum Edit {
 
 type Annotated<'a> = Vec<(Edit, &'a str)>;
 
-/// Merged byte ranges of the sections annotated `edit`. Sections concatenate
-/// to the line, so offsets accumulate.
 fn changed(line: &Annotated<'_>, edit: Edit) -> Vec<Range<usize>> {
 	let mut ranges: Vec<Range<usize>> = Vec::new();
 	let mut offset = 0;
@@ -119,9 +102,6 @@ fn changed(line: &Annotated<'_>, edit: Edit) -> Vec<Range<usize>> {
 	ranges
 }
 
-/// Delta's `infer_edits`: greedily pairs each minus line with the first
-/// following plus line within the maximum distance. Unpaired lines are
-/// returned unannotated.
 fn infer_edits<'a>(
 	minus_lines: &[&'a str],
 	plus_lines: &[&'a str],
@@ -157,8 +137,6 @@ fn infer_edits<'a>(
 	(annotated_minus_lines, annotated_plus_lines)
 }
 
-/// Splits a line into `\w+` tokens and single graphemes between them. The
-/// leading "" is required by the alignment, as in delta.
 fn tokenize(line: &str) -> Vec<&str> {
 	let mut tokens = vec![""];
 	let mut offset = 0;
@@ -179,8 +157,6 @@ fn tokenize(line: &str) -> Vec<&str> {
 	tokens
 }
 
-/// Delta's `annotate`: turns the alignment into sections of both lines and
-/// the distance between them, the changed share of their visible width.
 fn annotate<'a>(
 	alignment: &Alignment<'a>,
 	minus_line: &'a str,
@@ -290,7 +266,6 @@ fn annotate<'a>(
 
 const DELETION_COST: usize = 2;
 const INSERTION_COST: usize = 2;
-/// Extra cost for starting a new group of changed tokens.
 const INITIAL_MISMATCH_PENALTY: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,8 +282,6 @@ struct Cell {
 	cost: usize,
 }
 
-/// Delta's Needleman-Wunsch / Wagner-Fischer table for the edit distance
-/// between two token sequences and the alignment behind it.
 struct Alignment<'a> {
 	x: Vec<&'a str>,
 	y: Vec<&'a str>,
@@ -351,9 +324,6 @@ impl<'a> Alignment<'a> {
 			for (j, y_j) in self.y.iter().enumerate() {
 				let (left, diag, up) =
 					(self.index(i, j + 1), self.index(i, j), self.index(i + 1, j));
-				// Ties go to the first candidate: insertions and deletions
-				// before matches, to group changes, and insertions before
-				// deletions, so a moved token reads as delete then insert.
 				let candidates = [
 					Cell {
 						parent: up,
