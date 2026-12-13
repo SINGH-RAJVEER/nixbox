@@ -22,7 +22,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.5.4"
+version = "0.5.5-nightly.20261213T132738Z.154"
 edition = "2024"
 authors = ["Rajveer Singh"]
 license = "GPL-3.0-or-later"
