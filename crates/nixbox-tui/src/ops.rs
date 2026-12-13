@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use anyhow::Result;
 use nixbox_config::Target;
 use nixbox_core::{
 	Enqueued, InstalledFlake, flake_choices,
@@ -85,7 +84,7 @@ fn report_enqueue(app: &mut App, outcome: Enqueued, queued: String, duplicate: S
 	app.clamp_installed_selection();
 }
 
-pub(crate) async fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	if app.package_catalog.as_ref().is_some_and(|catalog| {
 		!catalog
 			.is_current_for(&app.session.engine.config.home_manager_dir())
@@ -94,12 +93,12 @@ pub(crate) async fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>)
 		app.package_catalog = None;
 		prepare_package_catalog(app, tx.clone());
 		app.status = "The nixpkgs lock changed; refreshing the package catalog first.".into();
-		return Ok(());
+		return;
 	}
 
 	let Some(hit) = app.results.get(app.selected).cloned() else {
 		app.status = "No selection.".into();
-		return Ok(());
+		return;
 	};
 
 	let scope = app.session.engine.config.target;
@@ -108,10 +107,10 @@ pub(crate) async fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>)
 		|| app.session.queue.iter().any(|op| matches!(op, QueuedOp::Install { hit, scope: queued } if hit.attr == attr && *queued == scope))
 	{
 		app.status = format!("{attr} already tracked or queued.");
-		return Ok(());
+		return;
 	}
 	if app.install_checking {
-		return Ok(());
+		return;
 	}
 	let op = QueuedOp::Install { hit, scope };
 	let config = app.session.engine.config.clone();
@@ -134,7 +133,6 @@ pub(crate) async fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>)
 	} else {
 		install_checked(app, op, &[]);
 	}
-	Ok(())
 }
 
 pub(crate) fn install_checked(
@@ -186,20 +184,17 @@ pub(crate) fn confirm_install_warning(app: &mut App, apply_fix: bool) {
 	);
 }
 
-pub(crate) async fn install_selected_flake(
-	app: &mut App,
-	_tx: &mpsc::Sender<AppEvent>,
-) -> Result<()> {
+pub(crate) fn install_selected_flake(app: &mut App) {
 	let Some(details) = app.flake_details.clone() else {
 		app.status = "Wait for flake details before installing.".into();
-		return Ok(());
+		return;
 	};
 	let scope = app.session.engine.config.target;
 	let choices = flake_choices(&details, scope);
 	if choices.len() > 1 {
 		app.flake_picker = Some(0);
 		app.status = format!("Choose an output from {}.", details.repo);
-		return Ok(());
+		return;
 	}
 	let Some(choice) = choices.first() else {
 		app.status = format!(
@@ -207,7 +202,7 @@ pub(crate) async fn install_selected_flake(
 			details.repo,
 			scope.label()
 		);
-		return Ok(());
+		return;
 	};
 	enqueue(
 		app,
@@ -215,7 +210,6 @@ pub(crate) async fn install_selected_flake(
 		format!("Queued {}#{}.", details.repo, choice.path),
 		format!("{}#{} is already queued.", details.repo, choice.path),
 	);
-	Ok(())
 }
 
 pub(crate) fn confirm_flake_choice(app: &mut App) {
@@ -237,23 +231,23 @@ pub(crate) fn confirm_flake_choice(app: &mut App) {
 	);
 }
 
-pub(crate) async fn uninstall_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn uninstall_selected(app: &mut App) {
 	let Some(cursor) = app.installed_cursor() else {
 		app.status = "No selection.".into();
-		return Ok(());
+		return;
 	};
 	let pkg = match cursor {
 		InstalledCursor::Managed(p) => p,
 		InstalledCursor::Flake(flake) => {
 			uninstall_flake(app, flake);
-			return Ok(());
+			return;
 		}
 		InstalledCursor::External(ep) => {
 			app.status = format!(
 				"{} is external (in {}) — press m to migrate first.",
 				ep.name, ep.source_attr,
 			);
-			return Ok(());
+			return;
 		}
 	};
 
@@ -268,7 +262,6 @@ pub(crate) async fn uninstall_selected(app: &mut App, _tx: &mpsc::Sender<AppEven
 		format!("Queued remove: {} [{}].", name, scope.tag()),
 		format!("{name} already queued for removal."),
 	);
-	Ok(())
 }
 
 /// Queues removal of one flake output. The engine takes it out of whichever
@@ -296,16 +289,16 @@ fn uninstall_flake(app: &mut App, flake: InstalledFlake) {
 	);
 }
 
-pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn migrate_selected(app: &mut App) {
 	let Some(cursor) = app.installed_cursor() else {
 		app.status = "No selection.".into();
-		return Ok(());
+		return;
 	};
 	let ep = match cursor {
 		InstalledCursor::External(ep) => ep,
 		InstalledCursor::Managed(p) => {
 			app.status = format!("{} is already managed — press d to uninstall.", p.name);
-			return Ok(());
+			return;
 		}
 		InstalledCursor::Flake(flake) => {
 			let name = flake.name();
@@ -313,7 +306,7 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 				app.status = format!(
 					"{name} cannot be migrated automatically. It needs a dedicated package line and a GitHub input."
 				);
-				return Ok(());
+				return;
 			}
 			if let nixbox_nix::manifest::FlakeOutput::Package(package) = flake.output {
 				enqueue(
@@ -327,7 +320,7 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 					format!("{name} already queued for migration."),
 				);
 			}
-			return Ok(());
+			return;
 		}
 	};
 	if !ep.migratable {
@@ -335,7 +328,7 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 			"{} is on a same-line list in {}; remove it manually.",
 			ep.name, ep.source_attr,
 		);
-		return Ok(());
+		return;
 	}
 	let scope = match ep.scope {
 		ScanTarget::HomeManager => Target::HomeManager,
@@ -351,7 +344,6 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 		format!("Queued migrate: {} [{}].", name, scope.tag()),
 		format!("{name} already queued for migration."),
 	);
-	Ok(())
 }
 
 /// Moves the selected hand-declared package into the other target's managed
@@ -394,11 +386,11 @@ pub(crate) fn migrate_selected_across(app: &mut App) {
 	);
 }
 
-pub(crate) async fn migrate_all(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn migrate_all(app: &mut App) {
 	let ops = app.session.migrate_all_ops();
 	if ops.is_empty() {
 		app.status = "No external packages or flake outputs left to migrate.".into();
-		return Ok(());
+		return;
 	}
 	let count = |target: Target| {
 		ops.iter()
@@ -422,7 +414,6 @@ pub(crate) async fn migrate_all(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> 
 	};
 	app.status = summary;
 	app.clamp_installed_selection();
-	Ok(())
 }
 
 pub(crate) fn prepare_package_catalog(app: &mut App, tx: mpsc::Sender<AppEvent>) {
@@ -593,35 +584,12 @@ pub(crate) fn schedule_flake_details(app: &mut App, tx: mpsc::Sender<AppEvent>) 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::app::App;
+	use crate::app::tests::{hit, test_app};
 	use crate::vim::VimInput;
-	use nixbox_config::Config;
 	use nixbox_core::Op;
-	use nixbox_nix::{
-		flakes::{FlakeDetails, FlakePackage},
-		manifest::Manifest,
-		search::SearchHit,
-	};
+	use nixbox_nix::flakes::{FlakeDetails, FlakePackage};
 	use tokio::sync::{mpsc, oneshot};
 	use tokio::time::timeout;
-
-	fn hit(name: &str) -> SearchHit {
-		SearchHit {
-			attr: name.into(),
-			pname: name.into(),
-			version: "1.0".into(),
-			description: String::new(),
-		}
-	}
-
-	fn test_app() -> App {
-		App::new(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		)
-	}
 
 	#[tokio::test]
 	async fn empty_query_clears_results_and_does_not_spawn_search() {
@@ -697,21 +665,20 @@ mod tests {
 		let _cancel = app.session.fake_build(Target::HomeManager, "build");
 		app.results = vec![hit("ripgrep")];
 
-		install_selected(&mut app, &tx).await.unwrap();
+		install_selected(&mut app, &tx);
 		if app.install_checking {
 			let event = rx.recv().await.expect("metadata check completes");
 			crate::handlers::handle_app_event(&mut app, &tx, event);
 		}
-		install_selected(&mut app, &tx).await.unwrap();
+		install_selected(&mut app, &tx);
 
 		assert_eq!(app.session.queue.len(), 1);
 		assert_eq!(app.tab, Tab::Queue);
 		assert_eq!(app.status, "ripgrep already tracked or queued.");
 	}
 
-	#[tokio::test]
-	async fn flake_picker_queues_only_the_confirmed_output() {
-		let (tx, _rx) = mpsc::channel(1);
+	#[test]
+	fn flake_picker_queues_only_the_confirmed_output() {
 		let mut app = test_app();
 		let _cancel = app.session.fake_build(Target::NixosSystem, "build");
 		app.flake_details = Some(FlakeDetails {
@@ -739,7 +706,7 @@ mod tests {
 			home_manager_module: None,
 		});
 
-		install_selected_flake(&mut app, &tx).await.unwrap();
+		install_selected_flake(&mut app);
 		assert_eq!(app.flake_picker, Some(0));
 		assert!(app.session.queue.is_empty());
 		app.flake_picker = Some(1);

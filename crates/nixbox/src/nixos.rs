@@ -14,7 +14,8 @@ use nixbox_core::settings_pages::{
 	changed_paths, namespace_rows, page_sections, search, section_paths, stage_edit,
 };
 use nixbox_core::system_options::{
-	Category, GROUP_LIMIT, default_host, edit_lock, filter_options, sibling_group,
+	Category, GROUP_LIMIT, default_host, filter_options, host_edit_lock, rebuilds_host,
+	sibling_group,
 };
 use nixbox_core::{Op, OptionChange};
 use nixbox_nix::hardware::HardwareInventory;
@@ -211,29 +212,13 @@ impl NixosView {
 	/// Whether the open host is the one nixbox's NixOS rebuild applies.
 	pub fn editable_host(&self) -> bool {
 		self.configuration.as_ref().is_some_and(|configuration| {
-			configuration.host
-				== self
-					.applied_host
-					.as_deref()
-					.unwrap_or(nixbox_core::options::NIXOS_HOST)
+			rebuilds_host(&configuration.host, self.applied_host.as_deref())
 		})
 	}
 
 	/// Why `option` cannot be changed here, or `None` when it can.
 	pub fn lock(&self, option: &EditableOption) -> Option<String> {
-		if self.editable_host() {
-			edit_lock(option)
-		} else {
-			Some("host not rebuilt by nixbox".into())
-		}
-	}
-
-	/// How many of `page`'s settings this host declares.
-	pub fn page_size(&self, page: SettingsPage) -> usize {
-		page_sections(page, &self.options, &self.index)
-			.iter()
-			.map(|section| section.entries.len())
-			.sum()
+		host_edit_lock(self.editable_host(), option)
 	}
 }
 
@@ -491,27 +476,11 @@ impl NixboxApp {
 		self.select_nixos_option(path, window, cx);
 	}
 
-	/// What `option` is set to once queued work applies: a queued value,
-	/// else what evaluated. `None` is an unset or unreadable value.
-	pub(crate) fn nixos_baseline(&self, option: &EditableOption) -> Option<SettingValue> {
-		match self
-			.session
-			.queued_option(Target::NixosSystem, &option.entry.path)
-		{
-			Some(queued) => queued,
-			None => option
-				.entry
-				.value
-				.as_ref()
-				.and_then(|value| option.entry.kind.setting(value)),
-		}
-	}
-
 	/// The value an edit starts from: a staged one, else the baseline.
 	pub(crate) fn nixos_current(&self, option: &EditableOption) -> Option<SettingValue> {
 		match self.nixos.staged.get(&option.entry.path) {
 			Some(staged) => staged.clone(),
-			None => self.nixos_baseline(option),
+			None => self.session.nixos_baseline(option),
 		}
 	}
 
@@ -548,7 +517,7 @@ impl NixboxApp {
 			.session
 			.engine
 			.sets_option(Target::NixosSystem, &option.entry);
-		let baseline = self.nixos_baseline(option);
+		let baseline = self.session.nixos_baseline(option);
 		self.status =
 			stage_edit(&mut self.nixos.staged, path, value, baseline.as_ref(), ours).into();
 		cx.notify();

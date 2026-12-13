@@ -39,18 +39,9 @@ pub(crate) fn show_restored(app: &mut App, restored: Restored) {
 #[cfg(test)]
 mod tests {
 	use crate::app::QueuedOp;
+	use crate::app::tests::hit;
 	use nixbox_config::Target;
 	use nixbox_core::{InProgress, PersistedState};
-	use nixbox_nix::search::SearchHit;
-
-	fn hit(attr: &str) -> SearchHit {
-		SearchHit {
-			attr: attr.into(),
-			pname: attr.into(),
-			version: "0".into(),
-			description: String::new(),
-		}
-	}
 
 	#[test]
 	fn queue_with_mixed_op_kinds_round_trips_through_json() {
