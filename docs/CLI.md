@@ -35,6 +35,8 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 
 `nb config set quick-install true` turns on [quick install](QUICK_INSTALL.md), the same setting the GUI and TUI use. `nb install` and `nb remove` then add the change to your profile with `nix profile` and leave the rebuild for `nb sync`; `--rebuild` rebuilds straight away for one command.
 
+`nb config set nix-indent spaces`, `nb config set nix-indent-width 2`, and `nb config set nix-blank-lines 0` set the style for generated Nix modules and new inline profile and Home Manager PATH imports. See [Formatting](MANAGED_FILES.md#formatting).
+
 | Command | Purpose |
 | --- | --- |
 | `nb search <query>` | Search the active channel. `-n` limits the result count. Uses the local package catalog when one is available and falls back to live search otherwise; `--channel` always searches live. |

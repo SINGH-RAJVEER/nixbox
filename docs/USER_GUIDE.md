@@ -166,6 +166,7 @@ The settings UI changes these values:
 - In Experimental, enable **Configuration migration**, open **Preview configuration migration**, and review the tree. Choose **Verify preview**, then **Migrate and rebuild** for the selected install target.
 - `Shortcuts` opens a read-only list of the terminal key bindings, grouped by tab and limited to the current input mode. `Up` and `Down` scroll it; `Esc` returns to the settings menu.
 - `Experimental` holds features that may change or go away. `Enter` on its `Quick install` option turns [quick install](QUICK_INSTALL.md) on or off. Package changes then go to your profile with `nix profile` and into the configuration, and the rebuild waits for Sync system.
+- `Nix indent` selects tabs or 2, 4, or 8 spaces for generated Nix code, including new profile and Home Manager PATH imports. Other widths and the blank-line limit are set with `nb config`.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.
 

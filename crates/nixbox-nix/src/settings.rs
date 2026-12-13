@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use nixbox_config::NixFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::wiring::attr_name;
@@ -89,6 +90,7 @@ pub fn option_path_display(path: &[String]) -> String {
 
 pub struct SettingsFile {
 	path: PathBuf,
+	format: NixFormat,
 	module: Option<crate::dendritic::EditableModule>,
 }
 
@@ -96,13 +98,22 @@ impl SettingsFile {
 	pub fn new(path: impl Into<PathBuf>) -> Self {
 		Self {
 			path: path.into(),
+			format: NixFormat::default(),
 			module: None,
 		}
+	}
+
+	/// Formats generated output in `format`.
+	#[must_use]
+	pub fn with_format(mut self, format: NixFormat) -> Self {
+		self.format = format;
+		self
 	}
 
 	pub fn in_module(module: crate::dendritic::EditableModule) -> Self {
 		Self {
 			path: module.path().to_path_buf(),
+			format: NixFormat::default(),
 			module: Some(module),
 		}
 	}
@@ -150,7 +161,7 @@ impl SettingsFile {
 		if !crate::inline::is_generated(&self.path) {
 			return crate::inline::write_settings(&self.path, manifest);
 		}
-		crate::dendritic::write(&self.path, render(manifest))
+		crate::dendritic::write(&self.path, render(manifest), &self.format)
 			.with_context(|| format!("writing {}", self.path.display()))
 	}
 }
@@ -375,6 +386,11 @@ mod tests {
 		);
 
 		let rendered = render(&manifest);
+		assert_eq!(
+			crate::format::format(&rendered, &NixFormat::default()),
+			rendered,
+			"the default style leaves generated settings unchanged"
+		);
 		assert!(rendered.contains("\tprograms.\"with\".\"a b\" = 1;\n"));
 		assert!(rendered.contains("\\${x} $y"));
 		assert_eq!(parse(&rendered), manifest);

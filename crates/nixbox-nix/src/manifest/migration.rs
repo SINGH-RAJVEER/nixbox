@@ -55,8 +55,7 @@ pub fn migrate_flake_file(
 		[option, "nixbox.packages"].into_iter().any(|option| {
 			signature(&render_legacy_flakes(&incoming, option))
 				.ok()
-				.as_ref()
-				== Some(&old_signature)
+				.as_ref() == Some(&old_signature)
 		}),
 		"cannot automatically merge {}: it contains unrecognised edits or incomplete markers; originals were left in place",
 		legacy.display()
@@ -574,7 +573,12 @@ pub fn fold_inline_scope(
 			desired.mode = PackageMode::Profile;
 		}
 		if legacy.contains_key(&0) || legacy.contains_key(&3) {
-			inline::edit_packages(&mut doc, home, &desired)?;
+			inline::edit_packages(
+				&mut doc,
+				home,
+				&desired,
+				&nixbox_config::NixFormat::default(),
+			)?;
 		}
 		if adopt_flakes {
 			inline::edit_flakes(&mut doc, home, &flakes, desired.mode)?;

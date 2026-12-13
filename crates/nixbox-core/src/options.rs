@@ -376,7 +376,12 @@ mod tests {
 	#[test]
 	fn setting_options_writes_them_into_the_main_file() {
 		let dir = temp_dir("settings-apply");
-		let config = dir.config();
+		let mut config = dir.config();
+		config.nix_format = nixbox_config::NixFormat {
+			indent: nixbox_config::IndentStyle::Spaces,
+			indent_width: 3,
+			max_blank_lines: 0,
+		};
 		std::fs::write(
 			config.main_file_for(Target::HomeManager),
 			"{ pkgs, ... }:\n{\n  imports = [\n    ./other.nix\n  ];\n}\n",

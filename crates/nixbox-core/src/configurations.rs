@@ -172,9 +172,11 @@ pub fn package_file(config: &Config, scope: Target) -> Result<nixbox_nix::Manage
 		&& !legacy.exists()
 		&& let Some(module) = layout.editable_module(home)?
 	{
-		return Ok(nixbox_nix::ManagedFile::in_module(module, home));
+		return Ok(nixbox_nix::ManagedFile::in_module(module, home).with_format(config.nix_format));
 	}
-	Ok(nixbox_nix::ManagedFile::new(legacy).scoped(home))
+	Ok(nixbox_nix::ManagedFile::new(legacy)
+		.scoped(home)
+		.with_format(config.nix_format))
 }
 
 pub(crate) fn flake_file(config: &Config, scope: Target) -> Result<nixbox_nix::ManagedFlakeFile> {
@@ -184,9 +186,13 @@ pub(crate) fn flake_file(config: &Config, scope: Target) -> Result<nixbox_nix::M
 		&& !legacy.exists()
 		&& let Some(module) = layout.editable_module(home)?
 	{
-		return Ok(nixbox_nix::ManagedFlakeFile::in_module(module, home));
+		return Ok(
+			nixbox_nix::ManagedFlakeFile::in_module(module, home).with_format(config.nix_format)
+		);
 	}
-	Ok(nixbox_nix::ManagedFlakeFile::new(legacy).scoped(home))
+	Ok(nixbox_nix::ManagedFlakeFile::new(legacy)
+		.scoped(home)
+		.with_format(config.nix_format))
 }
 
 pub(crate) fn settings_file(config: &Config, scope: Target) -> Result<nixbox_nix::SettingsFile> {
@@ -195,7 +201,7 @@ pub(crate) fn settings_file(config: &Config, scope: Target) -> Result<nixbox_nix
 		&& !legacy.exists()
 		&& let Some(module) = layout.editable_module(scope == Target::HomeManager)?
 	{
-		return Ok(nixbox_nix::SettingsFile::in_module(module));
+		return Ok(nixbox_nix::SettingsFile::in_module(module).with_format(config.nix_format));
 	}
-	Ok(nixbox_nix::SettingsFile::new(legacy))
+	Ok(nixbox_nix::SettingsFile::new(legacy).with_format(config.nix_format))
 }
