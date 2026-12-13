@@ -40,7 +40,7 @@ Use `Tab` and `Shift-Tab` to move between visible tabs. Selection wraps at the f
 
 The nixpkgs tab searches package attributes, package names, and descriptions. Input waits 180 ms after the last edit before searching. NixBox shows at most 200 results and marks packages that are already present in either generated manifests or the scanned configuration files.
 
-Press `Enter` on a result to install it for the target selected in settings. If the package is already managed or queued for that target, NixBox does not add another operation. Before accepting an install, NixBox checks that the catalog still matches the target configuration's locked nixpkgs revision.
+Press `Enter` on a result to install it for the target selected in settings. If the package is already managed or queued for that target, NixBox does not add another operation. Before accepting an install, NixBox checks that the catalog still matches the target configuration's locked nixpkgs revision. In a flake configuration it also checks the package against the target's nixpkgs settings. A package that would be refused, or that failed a rebuild before on the same nixpkgs revision, opens a **Before installing** popup: `f` applies the suggested setting with the install, `i` installs anyway, and `Esc` cancels.
 
 ### Flakes
 
@@ -102,11 +102,11 @@ The tab never changes the install target. A finished rebuild invalidates the sch
 
 ### Building
 
-The Building tab shows stdout and stderr from the active rebuild or quick install. NixBox retains the latest 1,000 lines in memory. Press `u`, when no rebuild is running, to update every flake input and rebuild the system: NixOS, then a standalone Home Manager configuration if the flake has one. See [Updating the system](CLI.md#updating-the-system). When [quick install](QUICK_INSTALL.md) has left changes waiting for a rebuild, the tab is labelled `(unsynced)` and `s` runs Sync system, rebuilding each unsynced target. Press `c` to cancel the active process group. Cancellation sends `SIGTERM`, waits up to three seconds, and then sends `SIGKILL` if the process has not exited.
+The Building tab shows stdout and stderr from the active rebuild or quick install. NixBox retains the latest 1,000 lines in memory. Press `u`, when no rebuild is running, to update every flake input and rebuild the system: NixOS, then a standalone Home Manager configuration if the flake has one. See [Updating the system](CLI.md#updating-the-system). When [quick install](QUICK_INSTALL.md) has left changes waiting for a rebuild, the tab is labelled `(unsynced)` and `s` runs Sync system, rebuilding each unsynced target. Press `c` to cancel the active process group. Cancellation sends `SIGTERM`, waits up to three seconds, and then sends `SIGKILL` if the process has not exited. After a rebuild failure NixBox recognises, the tab lists numbered [recovery actions](REBUILD_FAILURES.md) below the log; press `1` to `9` to apply one.
 
 ### Queue
 
-The Queue tab is read-only. Operations are grouped by target because Home Manager and NixOS may need different rebuild commands. NixBox applies every queued operation for the target at the front of the queue, writes the resulting files, and starts one rebuild for that batch. Work for the other target waits until the current rebuild finishes successfully or fails. Cancelling a rebuild pauses the remaining queue.
+The Queue tab lists waiting operations. Operations are grouped by target because Home Manager and NixOS may need different rebuild commands. NixBox applies every queued operation for the target at the front of the queue, writes the resulting files, and starts one rebuild for that batch. Work for the other target waits until the current rebuild ends. Cancelling a rebuild pauses the remaining queue. So does a failed rebuild that offers [recovery actions](REBUILD_FAILURES.md), so a fix can run first. The queue continues after a recovery action's rebuild succeeds, straight after Undo, or when another operation is queued. Press `a` in the Queue tab to apply a paused queue now.
 
 ## Input modes
 

@@ -97,6 +97,8 @@ If `<root>/configuration.nix` does not exist and `nixos_main_file` is unset, Nix
 
 The generated package, flake and settings modules of earlier releases, such as `nixbox-home-packages.nix` and `nixbox-home-settings.nix`, are [folded into the main files on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been removed. Set `config_migration` to `true` before opening a legacy configuration to use the verified preview instead of the automatic upgrade.
 
+`<root>/nixbox-home-overrides.nix` and `<root>/nixbox-system-overrides.nix` are current generated modules, not legacy ones. NixBox creates one the first time a [rebuild recovery](REBUILD_FAILURES.md) action pins a package to an earlier nixpkgs or gives it priority in a file collision, and imports it from the target's main file. It holds only those pins and priorities, and neither the startup fold nor configuration migration folds or deletes it. Removing a package drops its entry. To remove an emptied module, delete it and its import line. See [Package overrides](MANAGED_FILES.md#package-overrides).
+
 `NIXBOX_CONFIG_DIR` does not move `settings.json`, `state.json`, or the package catalog cache.
 
 For host-side VM development, `NIXBOX_VM_BUILD=<absolute-output-link>` replaces rebuilds with `nix build <root>#nixosConfigurations.nixos.config.system.build.vm --out-link <absolute-output-link>`. It applies to both targets and recovery, builds without sudo, and leaves activation to a later VM boot. A target in package-profile mode gets the same VM build: package changes do not touch the host's package profile, and `nixbox-cli profile rollback` refuses to run. The `just vm-gui`, `just vm-tui`, and `just vm-cli` recipes set it together with isolated XDG directories. See [Development](DEVELOPMENT.md#testing-in-a-vm) for launch and boot commands.
@@ -115,7 +117,7 @@ NixBox writes a new catalog to `package-catalog.json.tmp` and renames it over th
 
 ## Recovery state
 
-NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, the last rebuild error, the targets with quick-installed changes awaiting a sync (`unsynced`), and the profile entries quick installs added (`quick_installs`).
+NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, the last rebuild error, the targets with quick-installed changes awaiting a sync (`unsynced`), and the profile entries quick installs added (`quick_installs`). [Rebuild recovery](REBUILD_FAILURES.md) adds the classified last failure (`last_failure`), packages held back until a rebuild succeeds (`held_back`), the nixpkgs revision of the last successful configuration rebuild (`last_good`), a bisection that was running (`bisect`), and the packages that failed on each nixpkgs revision (`history`).
 
 When state becomes empty, NixBox removes the file. Load and save failures are intentionally non-fatal. A malformed state file is ignored, so it may need manual inspection if expected recovery does not happen.
 

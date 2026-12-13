@@ -209,18 +209,24 @@ impl Engine {
 	/// Every managed package from both scopes, home-manager entries first.
 	#[must_use]
 	pub fn managed_packages(&self) -> Vec<ManagedPackage> {
-		let mut out: Vec<ManagedPackage> = Vec::new();
-		for name in &self.home_manifest.packages {
-			out.push(ManagedPackage {
+		let mut out = Vec::new();
+		for scope in [Target::HomeManager, Target::NixosSystem] {
+			let packages = &self.manifest_for(scope).packages;
+			out.extend(packages.iter().map(|name| ManagedPackage {
 				name: name.clone(),
-				scope: Target::HomeManager,
-			});
-		}
-		for name in &self.nixos_manifest.packages {
-			out.push(ManagedPackage {
-				name: name.clone(),
-				scope: Target::NixosSystem,
-			});
+				scope,
+			}));
+			let overrides =
+				nixbox_nix::overrides::OverridesFile::new(self.config.overrides_file_for(scope));
+			if let Ok(overrides) = overrides.load() {
+				out.extend(
+					overrides
+						.pins
+						.into_keys()
+						.filter(|name| !packages.contains(name))
+						.map(|name| ManagedPackage { name, scope }),
+				);
+			}
 		}
 		out
 	}
@@ -229,6 +235,9 @@ impl Engine {
 	#[must_use]
 	pub fn is_tracked(&self, name: &str, scope: Target) -> bool {
 		self.manifest_for(scope).packages.contains(name)
+			|| nixbox_nix::overrides::OverridesFile::new(self.config.overrides_file_for(scope))
+				.load()
+				.is_ok_and(|overrides| overrides.pins.contains_key(name))
 	}
 
 	/// Whether `scope` has a main config file, which a package migrated
@@ -567,6 +576,19 @@ impl Engine {
 				return self.remove_flake_output(input, output, scope, reporter);
 			}
 			Op::Uninstall { name, .. } => {
+				let file = nixbox_nix::overrides::OverridesFile::new(
+					self.config.overrides_file_for(scope),
+				);
+				let mut overrides = file.load()?;
+				let pinned = overrides.pins.remove(name).is_some();
+				let prioritized = overrides.priorities.remove(name);
+				if pinned || prioritized {
+					file.write(
+						&overrides,
+						scope == Target::HomeManager,
+						&self.config.nix_format,
+					)?;
+				}
 				self.manifest_for_mut(scope).remove(name);
 			}
 			Op::Migrate { names, .. } => {
@@ -816,13 +838,26 @@ mod tests {
 					.into(),
 				})
 				.unwrap();
+			let overrides =
+				nixbox_nix::overrides::OverridesFile::new(config.overrides_file_for(scope));
+			overrides
+				.write(
+					&nixbox_nix::overrides::Overrides {
+						priorities: ["fd".to_string()].into(),
+						..Default::default()
+					},
+					scope == Target::HomeManager,
+					&config.nix_format,
+				)
+				.unwrap();
 			std::fs::write(
 				config.main_file_for(scope),
 				format!(
-					"{{ ... }}:\n{{\n\timports = [\n\t\t./{}\n\t\t./{}\n\t\t./{}\n\t];\n}}\n",
+					"{{ ... }}:\n{{\n\timports = [\n\t\t./{}\n\t\t./{}\n\t\t./{}\n\t\t./{}\n\t];\n}}\n",
 					managed.path().file_name().unwrap().to_str().unwrap(),
 					old.file_name().unwrap().to_str().unwrap(),
 					settings.file_name().unwrap().to_str().unwrap(),
+					overrides.path().file_name().unwrap().to_str().unwrap(),
 				),
 			)
 			.unwrap();
@@ -836,7 +871,12 @@ mod tests {
 			assert!(!config.legacy_managed_file_for(scope).exists());
 			assert!(!config.legacy_settings_file_for(scope).exists());
 			let source = std::fs::read_to_string(config.main_file_for(scope)).unwrap();
-			assert!(!source.contains("nixbox-"), "{source}");
+			// The overrides module is current, not legacy: it and its import stay.
+			let overrides = config.overrides_file_for(scope);
+			assert!(overrides.exists());
+			let import = format!("./{}", overrides.file_name().unwrap().to_str().unwrap());
+			assert!(source.contains(&import), "{source}");
+			assert!(!source.replace(&import, "").contains("nixbox-"), "{source}");
 			assert!(source.starts_with("{ inputs, pkgs, ... }:\n"), "{source}");
 			assert!(source.contains("\t\tpkgs.fd\n"), "{source}");
 			assert!(source.contains("# github:owner/tools"), "{source}");

@@ -200,6 +200,7 @@ impl Layout {
 				"profile",
 				"integration",
 				"custom",
+				"overrides",
 			] {
 				if kind == "integration" && !home {
 					continue;
@@ -211,6 +212,17 @@ impl Layout {
 						Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
 						Err(err) => return Err(err.into()),
 					};
+					// A native overrides module is current; a root one would be
+					// orphaned, still imported, once the output turns native.
+					if kind == "overrides" {
+						if directory == &self.root {
+							bail!(
+								"{} holds package pins and priorities; delete it and its import before converting, then apply them again",
+								path.display()
+							);
+						}
+						continue;
+					}
 					if kind == "custom" {
 						bail!(
 							"move declarations in {} into an existing classed module before adopting it",

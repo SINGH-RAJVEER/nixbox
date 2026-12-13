@@ -367,6 +367,11 @@ impl NixboxApp {
 		if let Some(error) = &self.session.last_error {
 			self.status = format!("Previous run failed: {error}").into();
 		}
+		self.show_restored(restored);
+	}
+
+	/// Opens the page that shows what was picked back up, and says so.
+	fn show_restored(&mut self, restored: Restored) {
 		match restored {
 			Restored::Nothing => {}
 			Restored::Rebuild(label) => {
@@ -576,13 +581,121 @@ impl NixboxApp {
 			self.set_status(format!("{} is already tracked.", hit.attr), cx);
 			return;
 		}
+		let op = Op::Install { hit, scope };
+		let config = self.session.engine.config.clone();
+		let history = self.session.history_warning(&op);
+		if !config.flake_file().is_file() {
+			self.show_install_check(op, history.into_iter().collect(), Vec::new(), window, cx);
+			return;
+		}
+		let Op::Install { hit, .. } = &op else { return };
+		let attrs = vec![hit.attr.clone()];
+		let identity = config.identity();
 		let attr = hit.attr.clone();
-		self.enqueue(
-			Op::Install { hit, scope },
-			format!("{attr} is already queued."),
-			window,
-			cx,
-		);
+		self.set_status(format!("Checking {attr}..."), cx);
+		let check = self.runtime.spawn(async move {
+			nixbox_core::preflight::package_reports(&config, scope, &attrs).await
+		});
+		cx.spawn_in(window, async move |this, cx| {
+			let reports = check.await.ok().and_then(Result::ok);
+			let _ = this.update_in(cx, |this, window, cx| {
+				if this.session.engine.config.identity() != identity {
+					this.set_status(
+						format!("Install of {attr} cancelled: the configuration changed."),
+						cx,
+					);
+					return;
+				}
+				let mut messages: Vec<_> = history.into_iter().collect();
+				let mut fixes = Vec::new();
+				if let Some(reports) = reports {
+					for warning in
+						nixbox_core::preflight::warnings_from(&this.session.engine, scope, &reports)
+					{
+						messages.push(warning.message);
+						nixbox_core::preflight::merge_fixes(&mut fixes, warning.fixes);
+					}
+				}
+				this.show_install_check(op, messages, fixes, window, cx);
+			});
+		})
+		.detach();
+	}
+
+	fn show_install_check(
+		&mut self,
+		op: Op,
+		messages: Vec<String>,
+		fixes: Vec<nixbox_core::options::OptionChange>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let duplicate = format!("{} is already queued.", op.label());
+		if messages.is_empty() {
+			self.enqueue(op, duplicate, window, cx);
+			return;
+		}
+		use gpui_kit::component::button::Button;
+		use gpui_kit::component::{WindowExt as _, v_flex};
+		use gpui_kit::{ParentElement as _, Styled as _, div};
+
+		let app = cx.entity().downgrade();
+		let identity = self.session.engine.config.identity();
+		window.open_dialog(cx, move |dialog, _, _| {
+			let action = |apply_fix: bool, label: &'static str| {
+				let app = app.clone();
+				let op = op.clone();
+				let identity = identity.clone();
+				let fixes = fixes.clone();
+				let duplicate = duplicate.clone();
+				Button::new(label)
+					.label(label)
+					.on_click(move |_, window, cx| {
+						window.close_dialog(cx);
+						if let Some(app) = app.upgrade() {
+							app.update(cx, |this, cx| {
+								if this.session.engine.config.identity() != identity {
+									this.set_status(
+										format!(
+											"Cancelled {}: the configuration changed.",
+											op.label()
+										),
+										cx,
+									);
+									return;
+								}
+								if this.repository_blocks_mutation(cx) {
+									return;
+								}
+								let ops = if apply_fix {
+									vec![
+										Op::SetOptions {
+											scope: op.scope(),
+											changes: fixes.clone(),
+										},
+										op.clone(),
+									]
+								} else {
+									vec![op.clone()]
+								};
+								let outcome = this.session.enqueue_all(ops);
+								this.report_enqueued(outcome, duplicate.clone(), window, cx);
+							});
+						}
+					})
+			};
+			let mut body = v_flex()
+				.gap_2()
+				.children(messages.iter().cloned().map(|message| div().child(message)));
+			if !fixes.is_empty() {
+				body = body
+					.children(fixes.iter().map(|fix| div().child(fix.label())))
+					.child(action(true, "Apply the setting and install"));
+			}
+			dialog
+				.title("Before installing")
+				.child(body.child(action(false, "Install anyway")))
+		});
 	}
 
 	// ── flakes ──────────────────────────────────────────────────────────
@@ -906,6 +1019,32 @@ impl NixboxApp {
 		self.report_enqueued(outcome, duplicate, window, cx);
 	}
 
+	pub(crate) fn apply_recovery(
+		&mut self,
+		remedy: nixbox_core::failure::Remedy,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.repository_blocks_mutation(cx) {
+			return;
+		}
+		let undo = matches!(remedy, nixbox_core::failure::Remedy::Undo { .. });
+		match self.session.apply_remedy(remedy) {
+			Ok(Enqueued::Started(label)) if undo => {
+				window.push_notification(Notification::info(format!("Started: {label}")), cx);
+				self.set_status(
+					format!("Restored the files from before the failed changes. {label}..."),
+					cx,
+				);
+			}
+			Ok(_) if undo => {
+				self.set_status("Restored the files from before the failed changes.", cx)
+			}
+			Ok(outcome) => self.report_enqueued(outcome, "Already queued.".into(), window, cx),
+			Err(error) => self.set_status(error, cx),
+		}
+	}
+
 	fn report_enqueued(
 		&mut self,
 		outcome: Enqueued,
@@ -987,6 +1126,8 @@ impl NixboxApp {
 		}
 	}
 
+	/// Clears the failure. A queue its recovery actions paused stays paused
+	/// until Apply now, so dismissing never starts a rebuild.
 	pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
 		self.session.dismiss_error();
 		cx.notify();
@@ -1176,7 +1317,7 @@ impl NixboxApp {
 			return;
 		}
 		match self.session.set_dendritic_detection(enabled) {
-			Ok(()) => {
+			Ok(restored) => {
 				self.options_epoch = self.options_epoch.wrapping_add(1);
 				self.options_cache.clear();
 				self.options = None;
@@ -1192,6 +1333,7 @@ impl NixboxApp {
 					format!("Dendritic detection {mode}. Configuration reloaded."),
 					cx,
 				);
+				self.show_restored(restored);
 			}
 			Err(error) => {
 				self.set_status(format!("Could not change detection mode: {error:#}"), cx)
@@ -1320,7 +1462,10 @@ impl NixboxApp {
 				);
 			}
 		};
-		self.session.engine = engine;
+		let restored = match self.session.change_engine(engine) {
+			Ok(restored) => restored,
+			Err(error) => return refuse(self, format!("{error:#}"), window, cx),
+		};
 		self.refresh_configuration_choices();
 		let root = self.session.config_dir();
 		self.config_dir_input.update(cx, |input, cx| {
@@ -1339,6 +1484,8 @@ impl NixboxApp {
 			done.push_str(" It has no flake.nix, so rebuilds fail until it does.");
 		}
 		self.save_config(done, cx);
+		self.show_restored(restored);
+		cx.notify();
 	}
 
 	pub(crate) fn save_config(&mut self, done: String, cx: &mut Context<Self>) {
@@ -1371,13 +1518,14 @@ impl NixboxApp {
 			return;
 		}
 		match self.session.select_configuration(choice) {
-			Ok(()) => {
+			Ok(restored) => {
 				self.options_epoch = self.options_epoch.wrapping_add(1);
 				self.options_cache.clear();
 				self.options = None;
 				self.options_task = None;
 				self.nixos.reset();
 				self.set_status(format!("Configuration set to {}.", choice.label), cx);
+				self.show_restored(restored);
 			}
 			Err(error) => self.set_status(format!("Could not change configuration: {error:#}"), cx),
 		}
