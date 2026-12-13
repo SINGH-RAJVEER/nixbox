@@ -943,6 +943,12 @@ pub(crate) fn load_flakes(doc: &Doc, home: bool) -> FlakeManifest {
 	manifest
 }
 
+/// `source` with options that share a prefix grouped into one attribute set,
+/// or why the module cannot be grouped safely.
+pub(crate) fn nest(source: &str) -> Result<String> {
+	conventional::render(&Doc::parse(source), None)
+}
+
 pub(crate) fn validate_module(doc: &Doc) -> Result<()> {
 	let body = module_body(&doc.render())?;
 	ensure!(
@@ -1809,7 +1815,10 @@ let untouched = { a.b = 1; a.c = 2; }; in {
 			"{grouped}"
 		);
 		assert!(grouped.contains("settings.\"a.b\" = {\n        color = \"red\";"));
-		assert!(grouped.contains("alias = ''\n    exact ${pkgs.fd}\n  '';"));
+		assert!(
+			grouped.contains("alias = ''\n          exact ${pkgs.fd}\n        '';"),
+			"{grouped}"
+		);
 		assert!(grouped.contains("    zsh.enable = true;"));
 		assert_eq!(Doc::parse(&grouped).nested(), grouped);
 
@@ -1862,6 +1871,44 @@ let untouched = { a.b = 1; a.c = 2; }; in {
 		] {
 			assert_eq!(Doc::parse(unsafe_source).nested(), unsafe_source);
 		}
+	}
+
+	#[test]
+	fn multi_line_values_move_with_their_binding() {
+		let source = "{\n  a.b = [\n    x\n  ];\n  a.c = 1;\n}\n";
+		let nested = nest(source).unwrap();
+		assert_eq!(
+			nested,
+			"{\n  a = {\n    b = [\n      x\n    ];\n    c = 1;\n  };\n}\n"
+		);
+		assert_eq!(nest(&nested).unwrap(), nested);
+	}
+
+	#[test]
+	fn a_blank_line_stays_before_the_new_group() {
+		let source = "{\n  x = 1;\n\n  a.b = 1;\n  a.c = 2;\n}\n";
+		assert_eq!(
+			nest(source).unwrap(),
+			"{\n  x = 1;\n\n  a = {\n    b = 1;\n    c = 2;\n  };\n}\n"
+		);
+	}
+
+	#[test]
+	fn indented_strings_move_only_when_their_value_is_kept() {
+		let spaces = "{\n  a.b = ''\n    one\n\n      two\n  '';\n  a.c = 1;\n}\n";
+		assert_eq!(
+			nest(spaces).unwrap(),
+			"{\n  a = {\n    b = ''\n      one\n\n        two\n    '';\n    c = 1;\n  };\n}\n"
+		);
+		// Nix strips only spaces, so tab-indented string lines stay put.
+		let tabs = "{\n\ta.b = ''\n\t\tone\n\t'';\n\ta.c = 1;\n}\n";
+		assert_eq!(
+			nest(tabs).unwrap(),
+			"{\n\ta = {\n\t\tb = ''\n\t\tone\n\t'';\n\t\tc = 1;\n\t};\n}\n"
+		);
+		// A line left of the binding would change the stripped indentation.
+		let shallow = "{\n  a.b = ''\n    one\n two\n  '';\n  a.c = 1;\n}\n";
+		assert!(nest(shallow).unwrap().contains("\n    one\n two\n  '';"));
 	}
 
 	#[test]

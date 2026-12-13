@@ -127,6 +127,8 @@ pub struct Plan {
 	pub main_file: PathBuf,
 	pub entries: Vec<PlannedEntry>,
 	pub changes: Vec<FileChange>,
+	/// Modules the nesting pass reaches but cannot rewrite.
+	pub unnested: Vec<Unnested>,
 }
 
 impl Plan {
@@ -960,6 +962,78 @@ fn line_of(source: &str, node: &SyntaxNode) -> usize {
 	source[..offset].matches('\n').count() + 1
 }
 
+/// A module the nesting pass reaches but leaves as it is, and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct Unnested {
+	pub path: PathBuf,
+	pub reason: String,
+}
+
+/// Files nixos-generate-config or nixbox regenerate, and flakes, whose inputs
+/// Nix reads before evaluating anything.
+fn owned_elsewhere(path: &Path) -> bool {
+	crate::inline::is_generated(path)
+		|| path
+			.file_name()
+			.is_some_and(|name| name == "hardware-configuration.nix" || name == "flake.nix")
+}
+
+/// Rewrites every module `main` reaches through literal `imports` inside
+/// `root` so options sharing a prefix share one attribute set. Returns the
+/// changes, keyed by path inside `root`, and the modules it cannot nest.
+pub fn plan_nesting(root: &Path, main: &Path) -> Result<(Vec<FileChange>, Vec<Unnested>)> {
+	let root = crate::manifest::resolved_path(root);
+	let mut queue = vec![crate::manifest::resolved_path(main)];
+	let mut seen = BTreeSet::new();
+	let mut changes = Vec::new();
+	let mut unnested = Vec::new();
+	while let Some(path) = queue.pop() {
+		let path = if path.is_dir() {
+			path.join("default.nix")
+		} else {
+			path
+		};
+		if !path.starts_with(&root) || !path.is_file() || !seen.insert(path.clone()) {
+			continue;
+		}
+		let source =
+			fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+		let parsed = rnix::Root::parse(&source);
+		if !parsed.errors().is_empty() {
+			unnested.push(Unnested {
+				path,
+				reason: "invalid Nix syntax".into(),
+			});
+			continue;
+		}
+		let directory = path.parent().context("missing module directory")?;
+		queue.extend(
+			parsed
+				.syntax()
+				.descendants()
+				.filter(crate::manifest::import_list)
+				.filter_map(|node| crate::manifest::literal_path(&node, directory)),
+		);
+		if owned_elsewhere(&path) {
+			continue;
+		}
+		match crate::inline::nest(&source) {
+			Ok(nested) if nested != source => changes.push(FileChange {
+				path,
+				before: Some(source),
+				after: Some(nested),
+			}),
+			Ok(_) => {}
+			Err(error) => unnested.push(Unnested {
+				path,
+				reason: format!("{error:#}"),
+			}),
+		}
+	}
+	changes.sort_by(|a, b| a.path.cmp(&b.path));
+	unnested.sort_by(|a, b| a.path.cmp(&b.path));
+	Ok((changes, unnested))
+}
 /// Comments directly above `node`, without blank lines between.
 #[cfg(test)]
 #[path = "config_migration_tests.rs"]

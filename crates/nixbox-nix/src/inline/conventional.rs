@@ -23,7 +23,8 @@ struct Binding {
 	// declaration (e.g. inherit) has no path and keeps its entire text.
 	suffix: String,
 	setting: Option<SettingValue>,
-	list_indent: Option<String>,
+	// The indentation of the line a multi-line suffix started on.
+	indent: Option<String>,
 }
 
 impl Branch {
@@ -105,7 +106,27 @@ impl Branch {
 			};
 			let path = node.children().next().context("missing path")?;
 			let value = node.children().last().context("missing option value")?;
+			// A blank line before the first binding under a new prefix separates
+			// that prefix's group, not its first child.
+			let fresh = parts.len() > 1
+				&& !self
+					.children
+					.iter()
+					.any(|c| c.name == parts[0].0 && !c.spelling.is_empty());
+			if fresh && pending.first().is_some_and(String::is_empty) {
+				pending.remove(0);
+				self.children.push(Binding {
+					name: parts[0].0.clone(),
+					spelling: parts[0].1.clone(),
+					before: vec![String::new()],
+					..Default::default()
+				});
+			}
+			let unchanged = *changed;
 			let entry = self.insert(parts, changed)?;
+			if fresh {
+				*changed = unchanged;
+			}
 			entry.before.append(&mut pending);
 			if !after.is_empty() {
 				ensure!(
@@ -135,16 +156,11 @@ impl Branch {
 				if !commented {
 					entry.setting = parse_value(&value.to_string());
 				}
-				if matches!(entry.name.as_str(), "packages" | "systemPackages")
-					&& (matches!(value.kind(), Kind::NODE_LIST | Kind::NODE_WITH)
-						|| value.kind() == Kind::NODE_APPLY
-							&& value
-								.children()
-								.next()
-								.is_some_and(|f| f.to_string() == "lib.mkBefore"))
-				{
+				// A multi-line value that moves to another depth takes its
+				// continuation lines with it.
+				if entry.suffix.contains('\n') {
 					let start = usize::from(node.text_range().start());
-					entry.list_indent = Some(
+					entry.indent = Some(
 						indent_of(source[..start].rsplit('\n').next().unwrap_or_default())
 							.to_owned(),
 					);
@@ -189,6 +205,7 @@ impl Branch {
 			);
 			if let Some(value) = value {
 				entry.suffix = format!(" = {};", value.to_nix());
+				entry.indent = None;
 				return Ok(());
 			}
 		} else {
@@ -240,18 +257,10 @@ impl Branch {
 				out.push_str(indent);
 				out.push_str("};");
 			} else {
-				if let Some(old) = &entry.list_indent
+				if let Some(old) = &entry.indent
 					&& old != indent
 				{
-					for (kind, text) in rnix::tokenize(&entry.suffix) {
-						if kind == Kind::TOKEN_WHITESPACE {
-							out.push_str(
-								&text.replace(&format!("\n{old}"), &format!("\n{indent}")),
-							);
-						} else {
-							out.push_str(text);
-						}
-					}
+					out.push_str(&reindent(&entry.suffix, old, indent));
 				} else {
 					out.push_str(&entry.suffix);
 				}
@@ -261,6 +270,61 @@ impl Branch {
 		}
 		comments(out, &self.end_comments, indent);
 	}
+}
+
+/// `suffix` with lines indented by `old` indented by `new` instead. Code
+/// whitespace always moves. Indented strings move only when every non-blank
+/// line in them starts with `old` and both indents are spaces: Nix strips the
+/// smallest run of leading spaces from such a string, so shifting every line
+/// alike keeps its value. Other string and comment text stays as written.
+fn reindent(suffix: &str, old: &str, new: &str) -> String {
+	let from = format!("\n{old}");
+	let to = format!("\n{new}");
+	let tokens: Vec<_> = rnix::tokenize(suffix).collect();
+	// Each token's enclosing string, if any: true for an indented string.
+	let mut stack = Vec::new();
+	let mut owners = Vec::with_capacity(tokens.len());
+	for (kind, text) in &tokens {
+		match kind {
+			Kind::TOKEN_STRING_START => {
+				owners.push(None);
+				stack.push(Some(*text == "''"));
+			}
+			Kind::TOKEN_INTERPOL_START => {
+				owners.push(stack.last().copied().flatten());
+				stack.push(None);
+			}
+			Kind::TOKEN_STRING_END | Kind::TOKEN_INTERPOL_END => {
+				stack.pop();
+				owners.push(stack.last().copied().flatten());
+			}
+			_ => owners.push(stack.last().copied().flatten()),
+		}
+	}
+	let spaces = |text: &str| text.bytes().all(|b| b == b' ');
+	let strings = spaces(old)
+		&& spaces(new)
+		&& tokens.iter().zip(&owners).all(|((kind, text), owner)| {
+			*kind != Kind::TOKEN_STRING_CONTENT
+				|| *owner != Some(true)
+				|| text.split('\n').skip(1).enumerate().all(|(index, line)| {
+					let last = index + 1 == text.matches('\n').count();
+					line.starts_with(old) || (!last && line.trim().is_empty())
+				})
+		});
+	tokens
+		.iter()
+		.zip(&owners)
+		.map(|((kind, text), owner)| {
+			let moves = *kind == Kind::TOKEN_WHITESPACE && owner.is_none()
+				|| strings && *kind == Kind::TOKEN_STRING_CONTENT && *owner == Some(true);
+			if moves {
+				text.replace(&from, &to)
+			} else {
+				(*text).to_owned()
+			}
+		})
+		.collect()
 }
 
 fn comments(out: &mut String, comments: &[String], indent: &str) {
