@@ -13,8 +13,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use nixbox_config::{Config, Target};
 use nixbox_nix::config_migration::{
-	Build, BuiltPackage, BuiltValue, MigrationQuery, Module, PlannedEntry, entries, fetch_build,
-	fetch_schema,
+	Build, BuiltPackage, BuiltValue, MigrationQuery, Module, PlannedEntry, Unnested, entries,
+	fetch_build, fetch_schema, plan_nesting,
 };
 use nixbox_nix::dendritic::FileChange;
 use nixbox_nix::settings::option_path_display;
@@ -205,7 +205,7 @@ pub async fn plan(config: &Config, target: Target, evaluate: bool) -> Result<Pla
 	let main_file = std::path::absolute(config.main_file_for(target))?;
 	let relative = within_root(&main_file, &root)?;
 	let home = target == Target::HomeManager;
-	let (scratch, changes) = if legacy_pending(config, target) {
+	let (scratch, mut changes) = if legacy_pending(config, target) {
 		check_imports(config)?;
 		let (staged, changes) = stage(config, &[target], &root)?;
 		(Some(staged), changes)
@@ -216,6 +216,7 @@ pub async fn plan(config: &Config, target: Target, evaluate: bool) -> Result<Pla
 		.as_ref()
 		.map_or(root.as_path(), tempfile::TempDir::path);
 	let preview_main = preview_root.join(relative);
+	let unnested = nest_modules(preview_root, &preview_main, &root, &mut changes)?;
 	let module = Module::read(&preview_main, home)?;
 	let packages = nixbox_nix::ManagedFile::new(&preview_main)
 		.scoped(home)
@@ -236,7 +237,33 @@ pub async fn plan(config: &Config, target: Target, evaluate: bool) -> Result<Pla
 			&settings.values,
 		),
 		changes,
+		unnested,
 	})
+}
+
+/// Adds the nesting of every module the preview's main file imports to
+/// `changes`, with paths moved from the preview tree back to `root`.
+fn nest_modules(
+	preview_root: &Path,
+	preview_main: &Path,
+	root: &Path,
+	changes: &mut Vec<FileChange>,
+) -> Result<Vec<Unnested>> {
+	let (nested, mut unnested) = plan_nesting(preview_root, preview_main)?;
+	let base = preview_root.canonicalize()?;
+	let into_root = |path: &Path| -> Result<PathBuf> { Ok(root.join(within_root(path, &base)?)) };
+	for change in nested {
+		let path = into_root(&change.path)?;
+		match changes.iter_mut().find(|existing| existing.path == path) {
+			Some(existing) => existing.after = change.after,
+			None => changes.push(FileChange { path, ..change }),
+		}
+	}
+	for module in &mut unnested {
+		module.path = into_root(&module.path)?;
+	}
+	changes.sort_by_key(|change| change.after.is_none());
+	Ok(unnested)
 }
 
 fn within_root<'a>(path: &'a Path, root: &Path) -> Result<&'a Path> {
@@ -291,6 +318,9 @@ async fn query(config: &Config, target: Target, root: PathBuf) -> Result<Migrati
 pub struct Verification {
 	pub before: Build,
 	pub after: Build,
+	/// Why option values were not compared, when converting one failed.
+	/// The derivation and package comparisons still apply.
+	pub values_skipped: Option<String>,
 }
 
 impl Verification {
@@ -415,13 +445,34 @@ async fn compare(
 	let mut after_query = before_query.clone();
 	after_query.root = after.to_owned();
 	// NixOS evaluations can each consume several GiB. Run them in sequence.
-	let before = fetch_build(&before_query, paths, EVALUATION_TIMEOUT)
-		.await
-		.context("evaluating the current configuration")?;
-	let after = fetch_build(&after_query, paths, EVALUATION_TIMEOUT)
+	// Converting a value can raise an error `tryEval` cannot catch, such as a
+	// missing attribute deep in `systemd.services`. The current tree is the
+	// configuration that already builds, so a failure there drops the value
+	// comparison for both trees, and the derivation and packages still decide.
+	let (before, values_skipped) = match fetch_build(&before_query, paths, EVALUATION_TIMEOUT).await
+	{
+		Ok(build) => (build, None),
+		Err(error) if !paths.is_empty() => (
+			fetch_build(&before_query, &[], EVALUATION_TIMEOUT)
+				.await
+				.context("evaluating the current configuration")?,
+			Some(format!("{error:#}")),
+		),
+		Err(error) => return Err(error.context("evaluating the current configuration")),
+	};
+	let after_paths = if values_skipped.is_some() {
+		&[][..]
+	} else {
+		paths
+	};
+	let after = fetch_build(&after_query, after_paths, EVALUATION_TIMEOUT)
 		.await
 		.context("evaluating the migrated configuration")?;
-	Ok(Verification { before, after })
+	Ok(Verification {
+		before,
+		after,
+		values_skipped,
+	})
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
@@ -511,6 +562,13 @@ pub fn render(plan: &Plan, verification: Option<&Verification>) -> Vec<String> {
 			out.push(format!("  {action} {}", change.path.display()));
 		}
 	}
+	if !plan.unnested.is_empty() {
+		out.push(String::new());
+		out.push("Not nested:".into());
+		for module in &plan.unnested {
+			out.push(format!("  {}: {}", module.path.display(), module.reason));
+		}
+	}
 	if let Some(verification) = verification {
 		out.push(String::new());
 		out.push("Verification:".into());
@@ -537,6 +595,12 @@ pub fn render(plan: &Plan, verification: Option<&Verification>) -> Vec<String> {
 				.iter()
 				.map(|path| format!("  Evaluates differently: {path}")),
 		);
+		if verification.values_skipped.is_some() {
+			out.push(
+				"  Option values were not compared: converting one failed to evaluate. The derivation and packages were compared."
+					.into(),
+			);
+		}
 		out.extend(verification.unverifiable().iter().map(|path| {
 			format!("  Not comparable (holds a function or failed to evaluate): {path}")
 		}));
@@ -630,6 +694,51 @@ mod tests {
 		assert_eq!(fs::read_to_string(home).unwrap(), original);
 		assert!(legacy.exists());
 		assert_eq!(fs::read_to_string(system).unwrap(), edited);
+	}
+
+	#[test]
+	fn preview_nests_every_imported_module_once() {
+		let dir = crate::tests::temp_dir("migration-nesting");
+		let mut config = dir.config();
+		config.config_migration = true;
+		let target = Target::NixosSystem;
+		let path = config.main_file_for(target);
+		let root = path.parent().unwrap();
+		fs::create_dir_all(root.join("modules")).unwrap();
+		let hardware = "{ ... }:\n{\n\tboot.a = 1;\n\tboot.b = 2;\n}\n";
+		fs::write(root.join("hardware-configuration.nix"), hardware).unwrap();
+		fs::write(
+			root.join("modules/default.nix"),
+			"{ ... }:\n{\n\tservices.a.enable = true;\n\tservices.b.enable = true;\n}\n",
+		)
+		.unwrap();
+		fs::write(
+			&path,
+			"{ ... }:\n{\n\timports = [ ./hardware-configuration.nix ./modules ];\n\tboot.loader.timeout = 0;\n\tnix.enable = true;\n\tboot.tmp.cleanOnBoot = true;\n}\n",
+		)
+		.unwrap();
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let preview = runtime.block_on(plan(&config, target, false)).unwrap();
+		assert_eq!(preview.changes.len(), 2, "{:?}", preview.changes);
+		assert!(preview.unnested.is_empty());
+		apply(&config, &preview).unwrap();
+		assert!(fs::read_to_string(&path).unwrap().contains(
+			"\tboot = {\n\t\tloader.timeout = 0;\n\t\ttmp.cleanOnBoot = true;\n\t};\n\tnix.enable = true;"
+		));
+		assert!(
+			fs::read_to_string(root.join("modules/default.nix"))
+				.unwrap()
+				.contains("\tservices = {\n\t\ta.enable = true;\n\t\tb.enable = true;\n\t};")
+		);
+		assert_eq!(
+			fs::read_to_string(root.join("hardware-configuration.nix")).unwrap(),
+			hardware
+		);
+		let again = runtime.block_on(plan(&config, target, false)).unwrap();
+		assert!(again.changes.is_empty());
 	}
 
 	#[test]

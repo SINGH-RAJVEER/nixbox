@@ -349,7 +349,7 @@ fn collect_nix(path: &Path, files: &mut BTreeSet<PathBuf>, preflight: bool) -> R
 	Ok(())
 }
 
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
 	let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
 	path.canonicalize().unwrap_or_else(|_| normalized(&path))
 }
@@ -368,7 +368,7 @@ fn normalized(path: &Path) -> PathBuf {
 	result
 }
 
-fn literal_path(node: &SyntaxNode, directory: &Path) -> Option<PathBuf> {
+pub(crate) fn literal_path(node: &SyntaxNode, directory: &Path) -> Option<PathBuf> {
 	matches!(node.kind(), Kind::NODE_PATH_REL | Kind::NODE_PATH_ABS)
 		.then(|| directory.join(node.to_string()))
 		.map(|path| resolved(&path))
@@ -521,7 +521,7 @@ fn legacy_paths(root: &Path, home: bool) -> [PathBuf; 5] {
 		.map(|kind| root.join(format!("nixbox-{scope}-{kind}.nix")))
 }
 
-fn import_list(node: &SyntaxNode) -> bool {
+pub(crate) fn import_list(node: &SyntaxNode) -> bool {
 	if !node.parent().is_some_and(|p| p.kind() == Kind::NODE_LIST) {
 		return false;
 	}

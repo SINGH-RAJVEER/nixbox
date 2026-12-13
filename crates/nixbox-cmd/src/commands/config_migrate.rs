@@ -51,6 +51,7 @@ pub async fn run(options: &Options, global: &GlobalArgs) -> Result<ExitCode> {
 					"added": verification.added(),
 					"changed": verification.changed(),
 					"unverifiable": verification.unverifiable(),
+					"values_skipped": verification.values_skipped,
 					"before": verification.before,
 					"after": verification.after,
 				})),
