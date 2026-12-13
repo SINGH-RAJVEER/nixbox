@@ -19,7 +19,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.5.4"
+version = "0.5.5-nightly.20261213T151553Z.160"
 edition = "2024"
 authors = ["Rajveer Singh"]
 license = "GPL-3.0-or-later"
