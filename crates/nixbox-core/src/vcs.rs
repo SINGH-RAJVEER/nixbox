@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Op;
 
+pub mod diff;
 mod message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
