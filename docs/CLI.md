@@ -35,6 +35,8 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 
 `nixbox-cli config set quick-install true` turns on [quick install](QUICK_INSTALL.md), the same setting the GUI and TUI use. `nixbox-cli install` and `nixbox-cli remove` then add the change to your profile with `nix profile` and leave the rebuild for `nixbox-cli sync`; `--rebuild` rebuilds straight away for one command.
 
+`nixbox-cli config set preflight-eval false` stops the dry run that checks a flake configuration before each switch, and the check of a new lock during `nixbox-cli update`. It is on by default. See [Before a rebuild](REBUILD_FAILURES.md#before-a-rebuild).
+
 `nixbox-cli config set nix-indent spaces`, `nixbox-cli config set nix-indent-width 2`, and `nixbox-cli config set nix-blank-lines 0` set the style for generated Nix modules and new inline profile and Home Manager PATH imports. See [Formatting](MANAGED_FILES.md#formatting).
 
 | Command | Purpose |

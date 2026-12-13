@@ -19,6 +19,7 @@ The complete shape is:
 	"dendritic_detection": true,
 	"config_migration": false,
 	"quick_install": false,
+	"preflight_eval": true,
 	"nix_format": {
 		"indent": "tabs",
 		"indent_width": 4,
@@ -53,6 +54,7 @@ The complete shape is:
 | `nix_format.max_blank_lines` | `1` | The most consecutive blank lines kept in generated files, from 0 to 3. `nixbox-cli config set nix-blank-lines` sets it. |
 | `config_migration` | `false` | Enable configuration migration in Experimental settings and `nixbox-cli config migrate`. |
 | `quick_install` | `false` | Add and remove packages with `nix profile` and write them to the configuration without rebuilding it. **Sync system** in the GUI and TUI, or `nixbox-cli sync`, rebuilds it later. The GUI's Quick install switch under Experimental, the `Quick install` option on the TUI's `Experimental` settings page, and `nixbox-cli config set quick-install true` or `false` control it. It applies to `nixbox-cli install` and `nixbox-cli remove` too; `--rebuild` overrides it for one command. See [Quick install](QUICK_INSTALL.md). |
+| `preflight_eval` | `true` | Dry-run the build of a flake configuration before switching it, so evaluation errors stop the rebuild before anything is built or activated. A full flake update also checks the new lock first and restores the old one when the check fails. Package profile updates and VM builds skip the check. `nixbox-cli config set preflight-eval true` or `false` controls it. See [Before a rebuild](REBUILD_FAILURES.md#before-a-rebuild). |
 | `telemetry.enabled` | `true` for fresh installs | Master switch. Off stops all collection and preserves the category choices. Existing settings that are off or lack telemetry settings stay off. |
 | `telemetry.app_starts` | `true` | Count launches by release, interface, OS, and CPU architecture. |
 | `telemetry.activation_outcomes` | `false` | Count completed rebuilds and profile updates. Also includes target, outcome, and coarse duration. |

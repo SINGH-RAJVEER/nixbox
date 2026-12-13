@@ -10,7 +10,8 @@ use nixbox_nix::build::{
 	BuildEvent, NIXOS_HOST, flake_has_home_configuration, home_manager_switch_cmd,
 	nixos_rebuild_switch_cmd, rebuild,
 };
-use nixbox_nix::nix_log::STRUCTURED_ARGS;
+use nixbox_nix::nix_log::{NixLog, STRUCTURED_ARGS};
+use nixbox_nix::preflight::{self, CheckDepth, ConfigKind, ConfigRef};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::profile::{self, Activation};
@@ -372,7 +373,53 @@ pub async fn run_activation_for(
 				.collect()
 		}
 	};
-	if !run_commands(commands, &tx, cancel).await {
+	warn_low_disk(&tx).await;
+	let managed = managed_attrs(&config, &[Target::HomeManager, Target::NixosSystem]);
+	let checks = config.preflight_eval && !builds_vm() && activation != Activation::Packages;
+	let commands = if checks && activation == Activation::Update {
+		// The lock update runs first, alone, so the new lock can be checked
+		// before anything switches onto it.
+		let mut commands = commands.into_iter();
+		let lock_update: Vec<RebuildCommand> = commands.next().into_iter().collect();
+		let lock_path = config_dir.join("flake.lock");
+		let lock_before = std::fs::read(&lock_path).ok();
+		if !run_commands(lock_update, &tx, &mut cancel).await {
+			return;
+		}
+		let switches: Vec<RebuildCommand> = commands.collect();
+		for switch in &switches {
+			match run_check(switch, &managed, log, &tx, &mut cancel).await {
+				Check::Passed => {}
+				Check::Cancelled => return,
+				Check::Failed(error) => {
+					report_broken_after_update(&config, switch, &tx).await;
+					if let Some(before) = &lock_before
+						&& std::fs::write(&lock_path, before).is_ok()
+					{
+						let _ = tx.send(BuildEvent::Line(UPDATE_RESTORED_NOTE.into())).await;
+					}
+					let _ = tx.send(BuildEvent::Finished(Err(error))).await;
+					return;
+				}
+			}
+		}
+		switches
+	} else {
+		if checks {
+			for command in &commands {
+				match run_check(command, &managed, log, &tx, &mut cancel).await {
+					Check::Passed => {}
+					Check::Cancelled => return,
+					Check::Failed(error) => {
+						let _ = tx.send(BuildEvent::Finished(Err(error))).await;
+						return;
+					}
+				}
+			}
+		}
+		commands
+	};
+	if !run_commands(commands, &tx, &mut cancel).await {
 		return;
 	}
 	let status = profile::activation_status(scope);
@@ -436,10 +483,246 @@ fn profile_parent(scope: Target) -> anyhow::Result<()> {
 	Ok(())
 }
 
+/// Logged when an update's new lock failed its check and the old one was
+/// put back.
+pub const UPDATE_RESTORED_NOTE: &str =
+	"This update would break the configuration, so flake.lock was restored. Nothing was switched.";
+
+/// The configuration a switch command applies, read from its `--flake`
+/// argument. `None` for commands that switch nothing, such as a VM build.
+#[must_use]
+pub fn config_ref(command: &RebuildCommand) -> Option<ConfigRef> {
+	let flake = command
+		.args
+		.iter()
+		.position(|arg| arg == "--flake")
+		.and_then(|at| command.args.get(at + 1))?;
+	let (root, name) = flake.split_once('#')?;
+	let runs = |tool: &str| {
+		command.program.ends_with(tool) || command.args.iter().any(|arg| arg.ends_with(tool))
+	};
+	let kind = if runs("nixos-rebuild") {
+		ConfigKind::Nixos
+	} else if runs("home-manager") {
+		ConfigKind::Home
+	} else {
+		return None;
+	};
+	Some(ConfigRef {
+		root: root.into(),
+		kind,
+		name: name.into(),
+	})
+}
+
+/// How a pre-switch check went.
+enum Check {
+	Passed,
+	/// The check failed; the error is not sent yet.
+	Failed(String),
+	/// Cancelled; [`BuildEvent::Cancelled`] is already sent.
+	Cancelled,
+}
+
+/// Dry-runs the build `switch` would do, streaming its output. An
+/// evaluation error stops here, before anything is built or activated, and
+/// what would be compiled on this machine is reported.
+async fn run_check(
+	switch: &RebuildCommand,
+	managed: &[String],
+	log: LogFormat,
+	tx: &mpsc::Sender<BuildEvent>,
+	cancel: &mut oneshot::Receiver<()>,
+) -> Check {
+	let Some(config) = config_ref(switch) else {
+		return Check::Passed;
+	};
+	let (program, args) = preflight::check_args(&config, CheckDepth::DryRun);
+	let check = RebuildCommand {
+		program,
+		args,
+		envs: Vec::new(),
+		via_nixos_fallback: false,
+	}
+	.with_log(log);
+	let _ = tx
+		.send(BuildEvent::Line(format!("$ {}", check.display())))
+		.await;
+	let (step_tx, mut step_rx) = mpsc::channel(64);
+	let (stop_tx, stop_rx) = oneshot::channel();
+	let mut stop_tx = Some(stop_tx);
+	let task = tokio::spawn(async move {
+		if let Err(error) = rebuild(
+			&check.program,
+			&check.arg_refs(),
+			&check.envs,
+			step_tx.clone(),
+			stop_rx,
+		)
+		.await
+		{
+			let _ = step_tx
+				.send(BuildEvent::Finished(Err(error.to_string())))
+				.await;
+		}
+	});
+	let mut output = String::new();
+	let outcome = loop {
+		tokio::select! {
+			_ = &mut *cancel, if stop_tx.is_some() => {
+				if let Some(stop) = stop_tx.take() {
+					let _ = stop.send(());
+				}
+			}
+			event = step_rx.recv() => match event {
+				Some(BuildEvent::Line(line)) => {
+					output.push_str(&line);
+					output.push('\n');
+					let _ = tx.send(BuildEvent::Line(line)).await;
+				}
+				Some(BuildEvent::Nix(entry)) => {
+					if let NixLog::Message { text, .. } = &entry {
+						output.push_str(text);
+						output.push('\n');
+					}
+					let _ = tx.send(BuildEvent::Nix(entry)).await;
+				}
+				Some(BuildEvent::Finished(Ok(()))) if stop_tx.is_some() => break Check::Passed,
+				Some(BuildEvent::Finished(Ok(())) | BuildEvent::Cancelled) => {
+					let _ = tx.send(BuildEvent::Cancelled).await;
+					break Check::Cancelled;
+				}
+				Some(BuildEvent::Finished(Err(error))) => break Check::Failed(error),
+				None => break Check::Failed("the configuration check ended without a verdict".into()),
+			}
+		}
+	};
+	let _ = task.await;
+	if matches!(outcome, Check::Passed) {
+		let dry = preflight::parse_dry_run(&output);
+		if let Some(note) = local_build_note(&dry, managed) {
+			let _ = tx.send(BuildEvent::Line(note)).await;
+		}
+	}
+	outcome
+}
+
+/// Names the managed packages a rebuild compiles on this machine, which is
+/// slow and where builds fail. Every switch also builds small generated
+/// derivations (`etc`, units, the system path); only derivations whose
+/// package name is a managed attribute are counted, so those never show.
+#[must_use]
+pub fn local_build_note(dry: &preflight::DryRun, managed: &[String]) -> Option<String> {
+	let packages: Vec<&str> = dry
+		.built
+		.iter()
+		.map(|name| nixbox_nix::failure::pname(name))
+		.filter(|pname| {
+			managed
+				.iter()
+				.any(|attr| attr == pname || attr.rsplit('.').next() == Some(pname))
+		})
+		.collect();
+	if packages.is_empty() {
+		return None;
+	}
+	Some(format!(
+		"Warning: no binary cache has {}; {} on this machine, which can take a while.",
+		packages.join(", "),
+		if packages.len() == 1 {
+			"it will be built"
+		} else {
+			"they will be built"
+		}
+	))
+}
+
+/// Every package nixbox manages for either target.
+fn managed_attrs(config: &Config, scopes: &[Target]) -> Vec<String> {
+	let mut attrs: Vec<String> = scopes
+		.iter()
+		.filter_map(|scope| crate::engine::load_manifest(config, *scope).ok())
+		.flat_map(|manifest| manifest.packages.into_iter())
+		.collect();
+	attrs.sort();
+	attrs.dedup();
+	attrs
+}
+
+/// Warns before a rebuild when the store is nearly full.
+async fn warn_low_disk(tx: &mpsc::Sender<BuildEvent>) {
+	if let Some(free) = preflight::free_bytes(Path::new(preflight::STORE))
+		&& free < preflight::LOW_DISK_BYTES
+	{
+		#[allow(clippy::cast_precision_loss)]
+		let gib = free as f64 / (1024.0 * 1024.0 * 1024.0);
+		let _ = tx
+			.send(BuildEvent::Line(format!(
+				"Warning: only {gib:.1} GiB free in {}. Collecting garbage first may avoid running out of space.",
+				preflight::STORE
+			)))
+			.await;
+	}
+}
+
+/// After an update's lock failed its check, lists every managed package of
+/// the switch's target that the new nixpkgs refuses or dropped, not only
+/// the first one evaluation stopped at.
+async fn report_broken_after_update(
+	config: &Config,
+	switch: &RebuildCommand,
+	tx: &mpsc::Sender<BuildEvent>,
+) {
+	let Some(target) = config_ref(switch) else {
+		return;
+	};
+	let scope = match target.kind {
+		ConfigKind::Nixos => Target::NixosSystem,
+		ConfigKind::Home => Target::HomeManager,
+	};
+	let attrs = managed_attrs(config, &[scope]);
+	let Ok(reports) = preflight::package_report(&target, &attrs).await else {
+		return;
+	};
+	for line in broken_lines(&reports) {
+		let _ = tx.send(BuildEvent::Line(line)).await;
+	}
+}
+
+/// One line per package the reports say will not evaluate, and why.
+#[must_use]
+pub fn broken_lines(reports: &[preflight::PackageReport]) -> Vec<String> {
+	reports
+		.iter()
+		.filter(|report| !report.is_clean())
+		.map(|report| format!("After this update, {} {}.", report.attr, why(report)))
+		.collect()
+}
+
+/// Why a package report is not clean, as a phrase.
+#[must_use]
+pub fn why(report: &preflight::PackageReport) -> &'static str {
+	if !report.exists {
+		"no longer exists"
+	} else if report.throws {
+		"was removed or renamed"
+	} else if report.unfree {
+		"is unfree and not allowed"
+	} else if report.insecure {
+		"is marked insecure"
+	} else if report.broken {
+		"is marked broken"
+	} else if !report.available {
+		"does not support this platform"
+	} else {
+		"does not evaluate"
+	}
+}
+
 async fn run_commands(
 	commands: Vec<RebuildCommand>,
 	tx: &mpsc::Sender<BuildEvent>,
-	mut cancel: oneshot::Receiver<()>,
+	cancel: &mut oneshot::Receiver<()>,
 ) -> bool {
 	for command in commands {
 		if cancel.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
@@ -472,7 +755,7 @@ async fn run_commands(
 		});
 		let succeeded = loop {
 			tokio::select! {
-				_ = &mut cancel, if stop_tx.is_some() => {
+				_ = &mut *cancel, if stop_tx.is_some() => {
 					if let Some(stop) = stop_tx.take() {
 						let _ = stop.send(());
 					}
@@ -524,12 +807,12 @@ mod tests {
 	#[tokio::test]
 	async fn steps_do_not_emit_intermediate_success_or_run_after_failure() {
 		let (tx, mut rx) = mpsc::channel(64);
-		let (_cancel, stop) = oneshot::channel();
+		let (_cancel, mut stop) = oneshot::channel();
 		assert!(
 			run_commands(
 				vec![shell("echo package"), shell("echo configuration")],
 				&tx,
-				stop
+				&mut stop
 			)
 			.await
 		);
@@ -543,8 +826,15 @@ mod tests {
 		assert!(lines.iter().any(|line| line == "package"));
 		assert!(lines.iter().any(|line| line == "configuration"));
 
-		let (_cancel, stop) = oneshot::channel();
-		assert!(!run_commands(vec![shell("exit 1"), shell("echo must-not-run")], &tx, stop).await);
+		let (_cancel, mut stop) = oneshot::channel();
+		assert!(
+			!run_commands(
+				vec![shell("exit 1"), shell("echo must-not-run")],
+				&tx,
+				&mut stop
+			)
+			.await
+		);
 		let mut failed = 0;
 		while let Ok(event) = rx.try_recv() {
 			match event {
@@ -559,7 +849,7 @@ mod tests {
 	#[tokio::test]
 	async fn cancellation_stops_the_step_and_prevents_configuration_activation() {
 		let (tx, mut rx) = mpsc::channel(64);
-		let (cancel, stop) = oneshot::channel();
+		let (cancel, mut stop) = oneshot::channel();
 		let job = tokio::spawn(async move {
 			run_commands(
 				vec![
@@ -567,7 +857,7 @@ mod tests {
 					shell("echo must-not-run"),
 				],
 				&tx,
-				stop,
+				&mut stop,
 			)
 			.await
 		});
@@ -704,6 +994,90 @@ mod tests {
 				.escalated(&Escalation::Terminal)
 				.args[0],
 			"nixos-rebuild"
+		);
+	}
+
+	#[test]
+	fn switches_name_the_configuration_they_apply() {
+		use nixbox_nix::preflight::ConfigKind;
+
+		let nixos = super::config_ref(&nixos(Path::new("/c"))).expect("nixos switch");
+		assert_eq!(
+			(nixos.root, nixos.kind, nixos.name.as_str()),
+			(PathBuf::from("/c"), ConfigKind::Nixos, "nixos")
+		);
+		let home = RebuildCommand {
+			program: "nix".into(),
+			args: [
+				"run",
+				"nixpkgs#home-manager",
+				"--",
+				"switch",
+				"--flake",
+				"/c#me",
+			]
+			.map(String::from)
+			.to_vec(),
+			envs: vec![],
+			via_nixos_fallback: false,
+		};
+		let home = super::config_ref(&home).expect("home switch");
+		assert_eq!((home.kind, home.name.as_str()), (ConfigKind::Home, "me"));
+		assert!(super::config_ref(&vm_build(Path::new("/c"), Path::new("/o"))).is_none());
+	}
+
+	#[test]
+	fn only_managed_packages_count_as_local_builds() {
+		let dry = nixbox_nix::preflight::DryRun {
+			built: vec![
+				"etc".into(),
+				"unit-foo.service".into(),
+				"zed-editor-0.200.1".into(),
+				"python3.13-requests-2.32.3".into(),
+			],
+			fetched: 4,
+		};
+		let managed = ["zed-editor".to_string(), "ripgrep".to_string()];
+		assert_eq!(
+			super::local_build_note(&dry, &managed).as_deref(),
+			Some(
+				"Warning: no binary cache has zed-editor; it will be built on this machine, which can take a while."
+			)
+		);
+		assert_eq!(super::local_build_note(&dry, &["ripgrep".into()]), None);
+	}
+
+	#[test]
+	fn broken_packages_say_why() {
+		use nixbox_nix::preflight::PackageReport;
+
+		let clean = PackageReport {
+			attr: "hello".into(),
+			exists: true,
+			evaluates: true,
+			available: true,
+			..PackageReport::default()
+		};
+		let removed = PackageReport {
+			attr: "python27".into(),
+			exists: true,
+			throws: true,
+			available: true,
+			..PackageReport::default()
+		};
+		let unfree = PackageReport {
+			attr: "discord".into(),
+			exists: true,
+			unfree: true,
+			available: true,
+			..PackageReport::default()
+		};
+		assert_eq!(
+			super::broken_lines(&[clean, removed, unfree]),
+			[
+				"After this update, python27 was removed or renamed.",
+				"After this update, discord is unfree and not allowed."
+			]
 		);
 	}
 }
