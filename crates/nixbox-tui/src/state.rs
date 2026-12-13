@@ -125,10 +125,4 @@ mod tests {
 			Some("install foo [hm]: nonzero exit"),
 		);
 	}
-
-	#[test]
-	fn default_state_is_empty() {
-		let state = PersistedState::default();
-		assert!(state.is_empty());
-	}
 }

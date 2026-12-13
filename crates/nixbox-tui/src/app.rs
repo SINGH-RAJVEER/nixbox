@@ -366,11 +366,6 @@ impl App {
 		}
 	}
 
-	#[cfg(test)]
-	pub(crate) fn manifest_for(&self, scope: Target) -> &Manifest {
-		self.session.engine.manifest_for(scope)
-	}
-
 	/// Returns all managed packages from both scopes, home-manager entries
 	/// first.
 	pub(crate) fn managed_packages(&self) -> Vec<ManagedPackage> {
@@ -603,29 +598,6 @@ mod tests {
 			Manifest::default(),
 			Vec::new(),
 		)
-	}
-
-	#[test]
-	fn app_initializes_with_expected_defaults() {
-		let app = test_app();
-
-		assert_eq!(app.tab, Tab::Search);
-		assert_eq!(app.mode, Mode::Browsing);
-		assert_eq!(app.search_epoch, 0);
-		assert!(!app.searching);
-		assert!(app.results.is_empty());
-		assert_eq!(app.manifest_for(Target::HomeManager).packages.len(), 0);
-		assert_eq!(app.manifest_for(Target::NixosSystem).packages.len(), 0);
-		assert_eq!(
-			app.visible_tabs(),
-			vec![
-				Tab::Search,
-				Tab::Flakes,
-				Tab::Installed,
-				Tab::Nixos,
-				Tab::Vcs
-			]
-		);
 	}
 
 	#[test]

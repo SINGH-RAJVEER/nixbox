@@ -120,6 +120,14 @@ impl Drop for JournalLock {
 	}
 }
 
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+	pub repository: Option<Repository>,
+	pub origin: Option<String>,
+	pub suggestion: String,
+	pub review: Result<Option<Review>, String>,
+}
+
 /// Each instance controls exactly one canonical config directory.
 pub struct Vcs {
 	root: PathBuf,
@@ -127,6 +135,28 @@ pub struct Vcs {
 }
 
 impl Vcs {
+	/// Preserve repository details even if the diff cannot be reviewed.
+	pub fn snapshot(&self, message: Option<&str>) -> Result<Snapshot> {
+		let repository = self.detect()?;
+		let suggestion = self.suggested_message()?;
+		let (origin, review) = if repository.is_some() {
+			(
+				self.origin()?,
+				self.review(message)
+					.map(Some)
+					.map_err(|error| format!("{error:#}")),
+			)
+		} else {
+			(None, Ok(None))
+		};
+		Ok(Snapshot {
+			repository,
+			origin,
+			suggestion,
+			review,
+		})
+	}
+
 	pub fn new(config: &Config) -> Result<Self> {
 		Self::for_root(config.config_root())
 	}

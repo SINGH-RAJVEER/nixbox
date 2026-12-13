@@ -274,7 +274,7 @@ mod tests {
 			listener.local_addr().expect("address")
 		);
 		let server = tokio::spawn(axum::serve(listener, router(store.clone())).into_future());
-		let client = reqwest::Client::new();
+		let client = super::super::http_client(false).expect("HTTP client");
 		let example = super::super::preview().expect("preview");
 		for (body, expected) in [
 			(example, StatusCode::NO_CONTENT),

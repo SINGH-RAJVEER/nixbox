@@ -661,7 +661,6 @@ mod tests {
 	use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, px, size};
 	use nixbox_config::{Config, Target};
 	use nixbox_core::options::NIXOS_HOST;
-	use nixbox_core::{Engine, Session};
 	use nixbox_nix::manifest::Manifest;
 	use nixbox_nix::options::{OptionEntry, OptionKind};
 	use nixbox_nix::system_options::{InspectedValue, SystemOptionDetails};
@@ -720,32 +719,14 @@ mod tests {
 		host: &str,
 		options: Vec<SystemOption>,
 		evaluated: Vec<EditableOption>,
-	) -> (Entity<NixboxApp>, WindowHandle<Root>) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			config,
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let mut app = None;
-		let handle = cx.open_window(size(px(1280.), px(860.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
-		});
-		// The runtime is never driven, so evaluations a test does not
-		// pre-fill stay pending instead of running Nix.
-		std::mem::forget(runtime);
-		let app = app.expect("view");
+	) -> (
+		Entity<NixboxApp>,
+		WindowHandle<Root>,
+		tokio::runtime::Runtime,
+	) {
+		// Keep the current-thread runtime alive but undriven so tests never run Nix.
+		let (app, handle, runtime) =
+			crate::app::tests::open(cx, config, Manifest::default(), size(px(1280.), px(860.)));
 		cx.update_window(handle.into(), |_, window, cx| {
 			app.update(cx, |app, cx| {
 				app.nixos.initialized = true;
@@ -765,7 +746,7 @@ mod tests {
 			window.render_frame(cx);
 		})
 		.expect("window");
-		(app, handle)
+		(app, handle, runtime)
 	}
 
 	#[gpui_kit::test]
@@ -789,7 +770,7 @@ mod tests {
 			),
 			editable("custom.welcome", OptionKind::Bool, serde_json::json!(false)),
 		];
-		let (app, handle) = open(cx, config, "workstation", options, evaluated);
+		let (app, handle, _runtime) = open(cx, config, "workstation", options, evaluated);
 		cx.update_window(handle.into(), |_, window, cx| {
 			assert_eq!(app.read(cx).nixos.view, View::Overview);
 			window.click(("nixos-page", SettingsPage::Audio.index()), cx);
@@ -900,7 +881,7 @@ mod tests {
 				serde_json::Value::Null,
 			),
 		];
-		let (app, handle) = open(cx, Config::default(), NIXOS_HOST, options, evaluated);
+		let (app, handle, _runtime) = open(cx, Config::default(), NIXOS_HOST, options, evaluated);
 		let current = |app: &NixboxApp, raw: &str| {
 			app.nixos_current(app.nixos.editing(&path(raw)).expect("evaluated"))
 		};
@@ -1008,7 +989,7 @@ mod tests {
 			),
 			owned,
 		];
-		let (app, handle) = open(cx, Config::default(), NIXOS_HOST, options, evaluated);
+		let (app, handle, _runtime) = open(cx, Config::default(), NIXOS_HOST, options, evaluated);
 		cx.update_window(handle.into(), |_, window, cx| {
 			app.update(cx, |app, cx| {
 				let _cancel = app.session.fake_build(Target::HomeManager, "busy");

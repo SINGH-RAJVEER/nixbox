@@ -28,12 +28,6 @@ pub fn format(source: &str, style: &NixFormat) -> String {
 	}
 }
 
-/// Whether `source` is already in `style`.
-#[must_use]
-pub fn is_formatted(source: &str, style: &NixFormat) -> bool {
-	format(source, style) == source
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Frame {
 	/// `{`, `[`, `(` or `${`.

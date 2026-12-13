@@ -76,16 +76,6 @@ pub fn remove_flake_input(flake_file: &Path, name: &str) -> Result<bool> {
 	Ok(true)
 }
 
-/// The root input that points at `github:<repo>`, if any.
-pub fn find_flake_input(flake_file: &Path, repo: &str) -> Result<Option<String>> {
-	if !flake_file.exists() {
-		return Ok(None);
-	}
-	let source = fs::read_to_string(flake_file)
-		.with_context(|| format!("reading {}", flake_file.display()))?;
-	Ok(RootInputs::parse(&source).and_then(|inputs| inputs.name_for_repo(repo).map(String::from)))
-}
-
 /// Every root input that points at a GitHub repository, as input name to
 /// `owner/repo`.
 pub fn input_repos(flake_file: &Path) -> BTreeMap<String, String> {

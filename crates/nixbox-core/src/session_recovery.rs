@@ -222,21 +222,6 @@ impl Session {
 		self.rebuild_now(scope, label)
 	}
 
-	/// Takes `package` off its pin and back into the manifest, then rebuilds.
-	pub fn unpin(&mut self, scope: Target, package: &str) -> Result<Enqueued, String> {
-		self.ready_to_rebuild()?;
-		let name = package.to_string();
-		self.edit_overrides(scope, move |overrides, manifest| {
-			if overrides.pins.remove(&name).is_some() {
-				manifest.add(&name);
-			}
-		})?;
-		self.rebuild_now(
-			scope,
-			format!("rebuild {} with {package} unpinned", scope.label()),
-		)
-	}
-
 	pub(super) fn prioritize(
 		&mut self,
 		scope: Target,
