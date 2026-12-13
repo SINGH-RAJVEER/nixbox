@@ -542,7 +542,7 @@ async fn event_loop(
 
 		tokio::select! {
 			Some(Ok(ev)) = term_events.next() => {
-				handle_terminal_event(&mut app, &tx, ev).await?;
+				handle_terminal_event(&mut app, &tx, ev);
 			}
 			Some(app_ev) = rx.recv() => {
 				handle_app_event(&mut app, &tx, app_ev);
@@ -576,13 +576,13 @@ async fn event_loop(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use super::*;
 	use crate::handlers::handle_app_event;
 	use nixbox_config::{Config, Target};
 	use tokio::sync::mpsc;
 
-	fn hit(name: &str) -> SearchHit {
+	pub(crate) fn hit(name: &str) -> SearchHit {
 		SearchHit {
 			attr: name.into(),
 			pname: name.into(),
@@ -591,7 +591,7 @@ mod tests {
 		}
 	}
 
-	fn test_app() -> App {
+	pub(crate) fn test_app() -> App {
 		App::new(
 			Config::default(),
 			Manifest::default(),

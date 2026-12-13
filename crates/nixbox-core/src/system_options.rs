@@ -277,6 +277,23 @@ pub fn edit_lock(option: &EditableOption) -> Option<String> {
 	}
 }
 
+/// Whether nixbox's NixOS rebuild applies `host`, given the configured one.
+#[must_use]
+pub fn rebuilds_host(host: &str, configured: Option<&str>) -> bool {
+	host == configured.unwrap_or(crate::options::NIXOS_HOST)
+}
+
+/// Why `option` cannot be changed on the open host, or `None` when it can.
+/// A host nixbox does not rebuild locks every option.
+#[must_use]
+pub fn host_edit_lock(rebuilt: bool, option: &EditableOption) -> Option<String> {
+	if rebuilt {
+		edit_lock(option)
+	} else {
+		Some("host not rebuilt by nixbox".into())
+	}
+}
+
 /// A sentence explaining `reason`, the lock [`edit_lock`] reported: values
 /// another file sets are left to that file, anything else is a limit of
 /// this editor.

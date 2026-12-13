@@ -9,12 +9,14 @@ use std::time::Duration;
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
 use nixbox_config::Target;
 use nixbox_core::hardware::HardwareFilter;
-use nixbox_core::options::{NIXOS_HOST, choices, edit_text, parse_text};
+use nixbox_core::options::{choices, edit_text, parse_text};
 use nixbox_core::settings_pages::{
 	SchemaIndex, SearchResults, SettingsPage, ShownSection, TreeRow, View, ancestors,
 	changed_paths, curated, namespace_rows, page_sections, search, section_paths, stage_edit,
 };
-use nixbox_core::system_options::{Category, GROUP_LIMIT, default_host, edit_lock, filter_options};
+use nixbox_core::system_options::{
+	Category, GROUP_LIMIT, default_host, filter_options, host_edit_lock, rebuilds_host,
+};
 use nixbox_core::{Enqueued, OptionChange};
 use nixbox_nix::hardware::HardwareInventory;
 use nixbox_nix::options::OptionKind;
@@ -227,14 +229,6 @@ impl Panel {
 			Item::Page(_) | Item::Tree(TreeRow::Namespace { .. }) => None,
 		}
 	}
-
-	/// How many of `page`'s settings this host declares.
-	pub(crate) fn page_size(&self, page: SettingsPage) -> usize {
-		page_sections(page, &self.options, &self.index)
-			.iter()
-			.map(|section| section.entries.len())
-			.sum()
-	}
 }
 
 /// Whether nixbox's NixOS rebuild applies the open host.
@@ -243,46 +237,23 @@ pub(crate) fn editable_host(app: &App) -> bool {
 		.configuration
 		.as_ref()
 		.is_some_and(|configuration| {
-			configuration.host
-				== app
-					.session
-					.engine
-					.config
-					.nixos_host
-					.as_deref()
-					.unwrap_or(NIXOS_HOST)
+			rebuilds_host(
+				&configuration.host,
+				app.session.engine.config.nixos_host.as_deref(),
+			)
 		})
 }
 
 /// Why `option` cannot be changed here, or `None` when it can.
 pub(crate) fn lock(app: &App, option: &EditableOption) -> Option<String> {
-	if editable_host(app) {
-		edit_lock(option)
-	} else {
-		Some("host not rebuilt by nixbox".into())
-	}
-}
-
-/// What `option` is set to once queued work applies.
-pub(crate) fn baseline(app: &App, option: &EditableOption) -> Option<SettingValue> {
-	match app
-		.session
-		.queued_option(Target::NixosSystem, &option.entry.path)
-	{
-		Some(queued) => queued,
-		None => option
-			.entry
-			.value
-			.as_ref()
-			.and_then(|value| option.entry.kind.setting(value)),
-	}
+	host_edit_lock(editable_host(app), option)
 }
 
 /// The value an edit starts from: a staged one, else the baseline.
 pub(crate) fn current(app: &App, option: &EditableOption) -> Option<SettingValue> {
 	match app.nixos.staged.get(&option.entry.path) {
 		Some(staged) => staged.clone(),
-		None => baseline(app, option),
+		None => app.session.nixos_baseline(option),
 	}
 }
 
@@ -587,7 +558,7 @@ pub(crate) fn stage(app: &mut App, path: &[String], value: Option<SettingValue>)
 		.session
 		.engine
 		.sets_option(Target::NixosSystem, &option.entry);
-	let baseline = baseline(app, option);
+	let baseline = app.session.nixos_baseline(option);
 	app.status = stage_edit(&mut app.nixos.staged, path, value, baseline.as_ref(), ours);
 }
 
@@ -1022,6 +993,7 @@ pub(crate) fn hints(app: &App) -> &'static str {
 mod tests {
 	use super::*;
 	use nixbox_config::Config;
+	use nixbox_core::options::NIXOS_HOST;
 	use nixbox_nix::Manifest;
 	use nixbox_nix::options::OptionEntry;
 	use nixbox_nix::system_options::{InspectedValue, SystemOptionDetails};
