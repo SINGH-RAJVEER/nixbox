@@ -11,7 +11,7 @@ use crossterm::terminal::{
 	EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use futures::StreamExt;
-use nixbox_config::{DEFAULT_CHANNEL, InputMode, Target};
+use nixbox_config::{DEFAULT_CHANNEL, IndentStyle, InputMode, Target};
 use nixbox_core::{Engine, InstalledFlake, ManagedPackage, Session};
 use nixbox_nix::{
 	Manifest,
@@ -36,6 +36,21 @@ use crate::vim::VimInput;
 pub(crate) const CHANNELS: &[&str] = &[DEFAULT_CHANNEL, "nixpkgs-unstable"];
 pub(crate) const INPUT_MODES: &[InputMode] = &[InputMode::Vim, InputMode::Normal];
 pub(crate) const TARGETS: &[Target] = &[Target::HomeManager, Target::NixosSystem];
+/// Indentation presets for the Nix files nixbox manages. `nixbox-cli config` reaches
+/// every width.
+pub(crate) const NIX_INDENTS: &[(IndentStyle, u8)] = &[
+	(IndentStyle::Tabs, 4),
+	(IndentStyle::Spaces, 2),
+	(IndentStyle::Spaces, 4),
+	(IndentStyle::Spaces, 8),
+];
+
+pub(crate) fn nix_indent_label(indent: IndentStyle, width: u8) -> String {
+	match indent {
+		IndentStyle::Tabs => "Tabs".into(),
+		IndentStyle::Spaces => format!("{width} spaces"),
+	}
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -53,6 +68,9 @@ pub(crate) enum SettingsPage {
 	Telemetry,
 	TelemetryPreview,
 	Configurations,
+	NixIndent,
+	Experimental,
+	Migration,
 	Shortcuts,
 }
 
@@ -125,6 +143,11 @@ pub(crate) enum AppEvent {
 		error: String,
 	},
 	Build(BuildEvent),
+	/// A configuration migration step finished.
+	Migration {
+		epoch: u64,
+		finished: Box<crate::migration::Finished>,
+	},
 }
 
 /// The row currently under the cursor in the Installed tab.
@@ -181,6 +204,8 @@ pub(crate) struct App {
 	pub(crate) options_cache: HashMap<PanelKey, Arc<OptionSet>>,
 	pub(crate) options_epoch: u64,
 	pub(crate) options_task: Option<JoinHandle<()>>,
+	/// The configuration migration page.
+	pub(crate) migration: crate::migration::MigrationView,
 }
 
 impl App {
@@ -271,6 +296,7 @@ impl App {
 			options_cache: HashMap::new(),
 			options_epoch: 0,
 			options_task: None,
+			migration: Default::default(),
 		}
 	}
 

@@ -6,11 +6,8 @@ use std::process::{Command, Stdio};
 use anyhow::Result;
 use nixbox_config::{Config, Target};
 use nixbox_nix::{
-	Manifest, PackageMode, SettingsFile, SettingsManifest,
-	manifest::{
-		FlakeOutput, ImportStatus, ManagedFile, ensure_imported, migrate_flake_file,
-		write_home_integration,
-	},
+	Manifest, PackageMode, SettingsManifest,
+	manifest::{FlakeOutput, ImportStatus, ManagedFile, ensure_imported},
 	scan::{ExternalPackage, ScanTarget, remove_from_source, scan},
 };
 
@@ -91,6 +88,20 @@ impl Engine {
 		Ok(config)
 	}
 
+	/// Reads both targets' packages and settings from disk again, so an
+	/// operation starts from the files as the user left them rather than
+	/// from what was loaded earlier.
+	pub fn reload(&mut self) -> Result<()> {
+		self.home_manifest = load_manifest(&self.config, Target::HomeManager)?;
+		self.nixos_manifest = load_manifest(&self.config, Target::NixosSystem)?;
+		self.home_settings =
+			crate::configurations::settings_file(&self.config, Target::HomeManager)?.load()?;
+		self.nixos_settings =
+			crate::configurations::settings_file(&self.config, Target::NixosSystem)?.load()?;
+		self.refresh_externals();
+		Ok(())
+	}
+
 	pub fn ensure_identity(&self) -> Result<()> {
 		anyhow::ensure!(
 			self.identity == self.config.identity(),
@@ -100,18 +111,23 @@ impl Engine {
 		Ok(())
 	}
 
-	/// The file where target integration is attached. Dendritic package
-	/// modules enter through flake-parts rather than a conventional entry file.
+	/// The existing source selected for package operations.
 	#[must_use]
 	pub fn integration_file_for(&self, scope: Target) -> std::path::PathBuf {
-		if matches!(
-			crate::configurations::selected_layout(&self.config),
-			Ok(Some(_))
-		) {
-			self.config.flake_file()
-		} else {
-			self.config.main_file_for(scope)
-		}
+		Self::package_source_for(&self.config, scope)
+	}
+
+	/// Report the selected package source without opening an engine.
+	#[must_use]
+	pub fn package_source_for(config: &Config, scope: Target) -> std::path::PathBuf {
+		crate::configurations::package_file(config, scope)
+			.map(|file| file.path().to_path_buf())
+			.unwrap_or_else(|_| config.main_file_for(scope))
+	}
+
+	/// Resolve the scope's settings source with its module binding.
+	pub fn settings_source_for(&self, scope: Target) -> Result<nixbox_nix::SettingsFile> {
+		crate::configurations::settings_file(&self.config, scope)
 	}
 
 	/// Loads settings from disk, then both manifests, then scans for
@@ -132,40 +148,17 @@ impl Engine {
 				"legacy flake-file migration must be completed before dendritic integration"
 			);
 		}
-		if [Target::HomeManager, Target::NixosSystem]
-			.into_iter()
-			.any(|scope| config.legacy_flake_manifest_for(scope).exists())
-		{
-			crate::configurations::ensure_detection_mode(&config)?;
-			let _journal = crate::vcs::AppliedJournal::acquire(&config)?;
-			let mut sources = vec![config.config_root()];
-			sources.extend(
-				[Target::HomeManager, Target::NixosSystem]
-					.into_iter()
-					.map(|scope| config.main_file_for(scope)),
-			);
-			for scope in [Target::HomeManager, Target::NixosSystem] {
-				let package_file = config.managed_file_for(scope);
-				if migrate_flake_file(
-					&package_file,
-					&config.legacy_flake_manifest_for(scope),
-					&sources,
-					scope == Target::HomeManager,
-				)? {
-					git_track(&package_file, &mut crate::SilentReporter);
-				}
-			}
+		if !config.config_migration && crate::configurations::selected_layout(&config)?.is_none() {
+			crate::legacy::fold_generated_modules(&config)?;
 		}
-		let home_manifest =
-			ManagedFile::new(config.managed_file_for(Target::HomeManager)).load()?;
-		let nixos_manifest =
-			ManagedFile::new(config.managed_file_for(Target::NixosSystem)).load()?;
+		let home_manifest = load_manifest(&config, Target::HomeManager)?;
+		let nixos_manifest = load_manifest(&config, Target::NixosSystem)?;
 		let external_packages = scan_externals(&config, &home_manifest, &nixos_manifest);
 		let flakes = scan_flakes(&config);
 		let home_settings =
-			SettingsFile::new(config.settings_file_for(Target::HomeManager)).load()?;
+			crate::configurations::settings_file(&config, Target::HomeManager)?.load()?;
 		let nixos_settings =
-			SettingsFile::new(config.settings_file_for(Target::NixosSystem)).load()?;
+			crate::configurations::settings_file(&config, Target::NixosSystem)?.load()?;
 		Ok(Self {
 			identity: config.identity(),
 			config,
@@ -258,10 +251,13 @@ impl Engine {
 	pub fn import_state(&self, scope: Target) -> ImportState {
 		match crate::configurations::selected_layout(&self.config) {
 			Ok(Some(layout)) => {
-				return if layout
-					.is_loaded(&self.config.managed_file_for(scope))
-					.unwrap_or(false)
-					&& self.config.managed_file_for(scope).exists()
+				let legacy = self.config.managed_file_for(scope);
+				return if (legacy.exists() && layout.is_loaded(&legacy).unwrap_or(false))
+					|| layout
+						.editable_module(scope == Target::HomeManager)
+						.ok()
+						.flatten()
+						.is_some()
 				{
 					ImportState::Imported
 				} else {
@@ -273,6 +269,13 @@ impl Engine {
 		}
 		let main_file = self.config.main_file_for(scope);
 		let managed_file = self.config.managed_file_for(scope);
+		if managed_file == main_file {
+			return if main_file.exists() {
+				ImportState::Imported
+			} else {
+				ImportState::MainFileMissing
+			};
+		}
 		let Some(name) = managed_file.file_name().and_then(|n| n.to_str()) else {
 			return ImportState::NotImported;
 		};
@@ -301,7 +304,10 @@ impl Engine {
 			self.config.home_configuration.is_none() || scope == Target::HomeManager,
 			"standalone Home Manager has no NixOS scope"
 		);
-		let managed = ManagedFile::new(self.config.managed_file_for(scope));
+		if self.require_editable_dendritic(scope)?.is_none() {
+			crate::config_migration::ensure_adopted(&self.config, scope)?;
+		}
+		let managed = crate::configurations::package_file(&self.config, scope)?;
 		match scope {
 			Target::HomeManager => managed.write_home_manager(self.manifest_for(scope))?,
 			Target::NixosSystem => managed.write_nixos(self.manifest_for(scope))?,
@@ -341,22 +347,40 @@ impl Engine {
 			nixos_main.display()
 		);
 
-		self.manifest_for_mut(scope).mode = mode;
-		let managed = self.write_manifest(scope)?;
-		note_import(&main, managed.path(), reporter);
-		git_track(managed.path(), reporter);
+		let mut desired = self.manifest_for(scope).clone();
+		desired.mode = mode;
+		let home = scope == Target::HomeManager;
+		if let Some(layout) = crate::configurations::selected_layout(&self.config)? {
+			let module = self
+				.require_editable_dendritic(scope)?
+				.expect("selected layout");
+			let system = if home && !layout.standalone {
+				Some(
+					self.require_editable_dendritic(Target::NixosSystem)?
+						.expect("selected layout"),
+				)
+			} else {
+				None
+			};
+			module.write_profile_mode(
+				home,
+				&desired,
+				system.as_ref().map(|location| (location, integrate)),
+				&self.config.nix_format,
+			)?;
+		} else {
+			nixbox_nix::inline::write_profile_mode(
+				&main,
+				home,
+				&desired,
+				home.then_some((nixos_main.as_path(), integrate)),
+				&self.config.nix_format,
+			)?;
+		}
+		*self.manifest_for_mut(scope) = desired;
 		git_track(&main, reporter);
-
-		let integration = self.config.home_integration_file();
 		if integrate {
-			write_home_integration(&integration, true)?;
-			note_import(&nixos_main, &integration, reporter);
-			git_track(&integration, reporter);
 			git_track(&nixos_main, reporter);
-		} else if scope == Target::HomeManager && integration.exists() {
-			// Keep the import valid, but take the profile off PATH.
-			write_home_integration(&integration, false)?;
-			git_track(&integration, reporter);
 		}
 
 		reporter.info(format!(
@@ -368,6 +392,33 @@ impl Engine {
 			scope.label()
 		));
 		Ok(())
+	}
+
+	fn require_editable_dendritic(
+		&self,
+		scope: Target,
+	) -> Result<Option<nixbox_nix::dendritic::EditableModule>> {
+		let Some(layout) = crate::configurations::selected_layout(&self.config)? else {
+			return Ok(None);
+		};
+		for legacy in [
+			self.config.legacy_managed_file_for(scope),
+			self.config.legacy_settings_file_for(scope),
+			self.config.legacy_flake_manifest_for(scope),
+		] {
+			anyhow::ensure!(
+				!legacy.try_exists()?,
+				"adopt {} into the existing dendritic module before editing",
+				legacy.display()
+			);
+		}
+		let module = layout.editable_module(scope == Target::HomeManager)?;
+		anyhow::ensure!(
+			module.is_some(),
+			"no unique writable classed module for {}; split the shared or computed declaration before editing",
+			scope.label()
+		);
+		Ok(module)
 	}
 
 	/// Applies one op: updates the in-memory manifest, writes every file the
@@ -388,14 +439,12 @@ impl Engine {
 			if op.scope() == Target::HomeManager {
 				layout.require_home()?;
 			}
-			layout.validate_import(&self.config.managed_file_for(op.scope()))?;
-			for scope in [Target::HomeManager, Target::NixosSystem] {
-				anyhow::ensure!(
-					!self.config.legacy_flake_manifest_for(scope).exists(),
-					"legacy flake-file migration must be completed before dendritic integration"
-				);
-			}
+			self.require_editable_dendritic(op.scope())?;
+		} else {
+			crate::config_migration::ensure_adopted(&self.config, op.scope())?;
 		}
+		// A previous operation or the user may have edited the files.
+		self.reload()?;
 		let source_edits = if let Some(layout) = &dendritic {
 			self.dendritic_source_edits(layout, op)?
 		} else {
@@ -430,7 +479,19 @@ impl Engine {
 				];
 				if let Some(layout) = &dendritic {
 					writable.extend(source_edits.iter().map(|edit| edit.path.clone()));
-					writable.push(layout.tree.join("nixbox/inputs.nix"));
+					for scope in [op.scope(), op.scope().other()] {
+						if let Ok(Some(module)) =
+							layout.editable_module(scope == Target::HomeManager)
+						{
+							writable.push(module.path().to_path_buf());
+						}
+					}
+					if let Ok(Some((source, _))) =
+						nixbox_nix::dendritic::Layout::generated_input_source(
+							&self.config.config_root(),
+						) {
+						writable.push(source);
+					}
 				}
 				for (path, original) in &before {
 					// Conventional entry files and the other target are read-only
@@ -461,12 +522,8 @@ impl Engine {
 			}
 			return Err(error);
 		}
-		if let Some(layout) = &dendritic {
+		if dendritic.is_some() {
 			git_track(&self.config.flake_file(), reporter);
-			let inputs = layout.tree.join("nixbox/inputs.nix");
-			if inputs.exists() {
-				git_track(&inputs, reporter);
-			}
 		}
 		if let Err(error) = journal.record(&self.config, op, before) {
 			reporter.warn(format!(
@@ -539,6 +596,8 @@ impl Engine {
 				let removed = remove_from_source(&source, scan_target(*from), names)?;
 				for name in &removed {
 					self.manifest_for_mut(scope).add(name);
+					// The source may have been the other target's own package list.
+					self.manifest_for_mut(*from).remove(name);
 				}
 				self.external_packages
 					.retain(|ep| !(scope_matches(ep.scope, *from) && removed.contains(&ep.name)));
@@ -563,7 +622,9 @@ impl Engine {
 			op.label(),
 		));
 		let main_file = self.config.main_file_for(scope);
-		note_import(&main_file, managed.path(), reporter);
+		if !managed.is_inline() {
+			note_import(&main_file, managed.path(), reporter);
+		}
 		// Flakes ignore untracked files — make sure git sees the managed file
 		// (and the main config if we just touched it).
 		git_track(managed.path(), reporter);
@@ -572,6 +633,11 @@ impl Engine {
 		}
 		Ok(())
 	}
+}
+
+/// Loads `scope`'s packages from wherever they live.
+pub(crate) fn load_manifest(config: &Config, scope: Target) -> Result<Manifest> {
+	crate::configurations::package_file(config, scope)?.load()
 }
 
 /// Whether a target's managed file is wired into the user's own config.
@@ -721,11 +787,11 @@ mod tests {
 	use nixbox_nix::{Manifest, scan::ScanTarget};
 
 	#[test]
-	fn startup_upgrades_both_legacy_modules_without_a_package_operation() {
+	fn startup_folds_every_legacy_module_into_the_main_files() {
 		let dir = crate::tests::temp_dir("startup-merge-flakes");
 		let config = dir.config();
 		for scope in [Target::HomeManager, Target::NixosSystem] {
-			let managed = nixbox_nix::ManagedFile::new(config.managed_file_for(scope));
+			let managed = nixbox_nix::ManagedFile::new(config.legacy_managed_file_for(scope));
 			let mut manifest = Manifest::default();
 			manifest.add("fd");
 			match scope {
@@ -740,12 +806,23 @@ mod tests {
 			std::fs::write(&old, format!(
 				"{{ inputs, pkgs, ... }}:\n{{\n\t{option} = [\n\t\t# nixbox:flake-packages:start\n\t\tinputs.tools.packages.${{pkgs.system}}.default # github:owner/tools\n\t\t# nixbox:flake-packages:end\n\t];\n}}\n"
 			)).unwrap();
+			let settings = config.legacy_settings_file_for(scope);
+			nixbox_nix::SettingsFile::new(&settings)
+				.write(&nixbox_nix::SettingsManifest {
+					values: [(
+						vec!["programs".into(), "git".into(), "enable".into()],
+						nixbox_nix::SettingValue::Bool(true),
+					)]
+					.into(),
+				})
+				.unwrap();
 			std::fs::write(
 				config.main_file_for(scope),
 				format!(
-					"{{ ... }}: {{ imports = [ ./{} ./{} ]; }}\n",
+					"{{ ... }}:\n{{\n\timports = [\n\t\t./{}\n\t\t./{}\n\t\t./{}\n\t];\n}}\n",
 					managed.path().file_name().unwrap().to_str().unwrap(),
 					old.file_name().unwrap().to_str().unwrap(),
+					settings.file_name().unwrap().to_str().unwrap(),
 				),
 			)
 			.unwrap();
@@ -753,13 +830,99 @@ mod tests {
 		let engine = Engine::with_config(config.clone()).unwrap();
 		assert_eq!(engine.managed_packages().len(), 2);
 		assert_eq!(engine.flakes.len(), 2);
+		assert_eq!(engine.home_settings.values.len(), 1);
 		for scope in [Target::HomeManager, Target::NixosSystem] {
 			assert!(!config.legacy_flake_manifest_for(scope).exists());
+			assert!(!config.legacy_managed_file_for(scope).exists());
+			assert!(!config.legacy_settings_file_for(scope).exists());
 			let source = std::fs::read_to_string(config.main_file_for(scope)).unwrap();
-			assert!(!source.contains("-flakes.nix"));
-			assert_eq!(source.matches("-packages.nix").count(), 1);
+			assert!(!source.contains("nixbox-"), "{source}");
+			assert!(source.starts_with("{ inputs, pkgs, ... }:\n"), "{source}");
+			assert!(source.contains("\t\tpkgs.fd\n"), "{source}");
+			assert!(source.contains("# github:owner/tools"), "{source}");
+			assert!(
+				source.contains("\tprograms.git.enable = true;\n"),
+				"{source}"
+			);
 		}
-		assert_eq!(Engine::with_config(config).unwrap().flakes, engine.flakes);
+		let again = Engine::with_config(config.clone()).unwrap();
+		assert_eq!(again.flakes, engine.flakes);
+		assert_eq!(again.managed_packages(), engine.managed_packages());
+	}
+
+	#[test]
+	fn startup_folds_a_profile_mode_module_into_nixbox_packages() {
+		let dir = crate::tests::temp_dir("startup-fold-profile");
+		let config = dir.config();
+		crate::tests::main_files(&config);
+		let scope = Target::HomeManager;
+		let managed = nixbox_nix::ManagedFile::new(config.legacy_managed_file_for(scope));
+		let mut manifest = Manifest::default();
+		manifest.add("fd");
+		manifest.mode = nixbox_nix::PackageMode::Profile;
+		managed.write_home_manager(&manifest).unwrap();
+		std::fs::write(
+			config.main_file_for(scope),
+			"{ pkgs, ... }:\n{\n\timports = [ ./nixbox-home-packages.nix ];\n}\n",
+		)
+		.unwrap();
+		let engine = Engine::with_config(config.clone()).unwrap();
+		assert_eq!(
+			engine.manifest_for(scope).mode,
+			nixbox_nix::PackageMode::Profile
+		);
+		assert!(!config.legacy_managed_file_for(scope).exists());
+		let source = std::fs::read_to_string(config.main_file_for(scope)).unwrap();
+		assert!(source.contains("nixbox.packages = ["), "{source}");
+		assert!(source.contains("pkgs.fd"), "{source}");
+		assert!(source.contains("/* nixbox:profile */"), "{source}");
+		assert!(!source.contains("nixbox-home-packages"), "{source}");
+		assert!(!config.profile_module_for(scope).exists());
+	}
+
+	#[test]
+	fn installs_follow_edits_made_to_the_main_file_after_loading() {
+		let dir = crate::tests::temp_dir("apply-after-edit");
+		let config = dir.config();
+		let home = config.main_file_for(Target::HomeManager);
+		std::fs::write(
+			&home,
+			"{ pkgs, ... }:\n{\n\thome.packages = with pkgs; [\n\t\tfd\n\t];\n}\n",
+		)
+		.unwrap();
+		let mut engine = Engine::with_config(config).unwrap();
+		std::fs::write(
+			&home,
+			"{ pkgs, ... }:\n{\n\t# mine\n\thome.packages = with pkgs; [\n\t\tfd\n\t\tbat # added by hand\n\t];\n}\n",
+		)
+		.unwrap();
+		engine
+			.apply(
+				&Op::Install {
+					hit: crate::tests::hit("ripgrep"),
+					scope: Target::HomeManager,
+				},
+				&mut SilentReporter,
+			)
+			.unwrap();
+		assert_eq!(
+			std::fs::read_to_string(&home).unwrap(),
+			"{ pkgs, ... }:\n{\n\t# mine\n\thome.packages = with pkgs; [\n\t\tfd\n\t\tbat # added by hand\n\t\tripgrep\n\t];\n}\n"
+		);
+		assert!(engine.is_tracked("bat", Target::HomeManager));
+		engine
+			.apply(
+				&Op::Uninstall {
+					name: "fd".into(),
+					scope: Target::HomeManager,
+				},
+				&mut SilentReporter,
+			)
+			.unwrap();
+		assert_eq!(
+			std::fs::read_to_string(&home).unwrap(),
+			"{ pkgs, ... }:\n{\n\t# mine\n\thome.packages = with pkgs; [\n\t\tbat # added by hand\n\t\tripgrep\n\t];\n}\n"
+		);
 	}
 
 	fn engine() -> Engine {
@@ -812,6 +975,7 @@ mod tests {
 	#[test]
 	fn applying_an_install_writes_the_managed_file_and_reports_it() {
 		let dir = crate::tests::temp_dir("apply-install");
+		crate::tests::main_files(&dir.config());
 		let mut engine = Engine::from_parts(
 			dir.config(),
 			Manifest::default(),
@@ -831,9 +995,12 @@ mod tests {
 			.expect("apply install");
 
 		assert!(engine.is_tracked("ripgrep", Target::NixosSystem));
-		let written = std::fs::read_to_string(engine.config.managed_file_for(Target::NixosSystem))
-			.expect("managed file written");
-		assert!(written.contains("ripgrep"));
+		let written = std::fs::read_to_string(engine.config.main_file_for(Target::NixosSystem))
+			.expect("main file written");
+		assert_eq!(
+			written,
+			"{ pkgs, ... }:\n{\n  environment.systemPackages = [\n    pkgs.ripgrep\n  ];\n}\n"
+		);
 		assert!(
 			reporter
 				.lines()
@@ -846,15 +1013,17 @@ mod tests {
 	#[test]
 	fn uninstall_drops_the_package_from_the_managed_file() {
 		let dir = crate::tests::temp_dir("apply-uninstall");
+		std::fs::write(
+			dir.config().main_file_for(Target::NixosSystem),
+			"{ pkgs, ... }:\n{\n\tenvironment.systemPackages = [ pkgs.ripgrep pkgs.fd ];\n}\n",
+		)
+		.expect("write configuration.nix");
 		let mut engine = Engine::from_parts(
 			dir.config(),
 			Manifest::default(),
 			Manifest::default(),
 			Vec::new(),
 		);
-		engine.manifest_for_mut(Target::NixosSystem).add("ripgrep");
-		engine.manifest_for_mut(Target::NixosSystem).add("fd");
-
 		engine
 			.apply(
 				&Op::Uninstall {
@@ -865,10 +1034,13 @@ mod tests {
 			)
 			.expect("apply uninstall");
 
-		let written = std::fs::read_to_string(engine.config.managed_file_for(Target::NixosSystem))
-			.expect("managed file written");
-		assert!(written.contains("ripgrep"));
-		assert!(!written.contains("fd"));
+		let written = std::fs::read_to_string(engine.config.main_file_for(Target::NixosSystem))
+			.expect("main file written");
+		assert_eq!(
+			written,
+			"{ pkgs, ... }:\n{\n\tenvironment.systemPackages = [ pkgs.ripgrep ];\n}\n"
+		);
+		assert!(!engine.is_tracked("fd", Target::NixosSystem));
 		drop(dir);
 	}
 
@@ -908,12 +1080,13 @@ mod tests {
 		let source = std::fs::read_to_string(&home).expect("read home.nix");
 		assert!(source.contains("ripgrep"));
 		assert!(!source.contains("fira-code"));
-		let names: Vec<_> = engine
-			.external_packages
-			.iter()
-			.map(|ep| ep.name.as_str())
-			.collect();
-		assert_eq!(names, ["ripgrep"]);
+		assert!(engine.is_tracked("ripgrep", Target::HomeManager));
+		assert!(
+			std::fs::read_to_string(&system)
+				.expect("read configuration.nix")
+				.contains("pkgs.fira-code")
+		);
+		assert!(engine.external_packages.is_empty());
 		drop(dir);
 	}
 
@@ -974,23 +1147,12 @@ mod import_state_tests {
 	}
 
 	#[test]
-	fn an_import_line_is_detected_and_its_absence_is_not() {
+	fn packages_in_the_main_file_need_no_import() {
 		let dir = crate::tests::temp_dir("import-present");
 		let engine = engine(&dir);
 		let main_file = engine.config.main_file_for(Target::NixosSystem);
 		std::fs::write(&main_file, "{ imports = [ ./unrelated.nix ]; }\n")
 			.expect("write main file");
-
-		assert_eq!(
-			engine.import_state(Target::NixosSystem),
-			ImportState::NotImported
-		);
-
-		std::fs::write(
-			&main_file,
-			"{ imports = [ ./nixbox-system-packages.nix ]; }\n",
-		)
-		.expect("write main file");
 
 		assert_eq!(
 			engine.import_state(Target::NixosSystem),

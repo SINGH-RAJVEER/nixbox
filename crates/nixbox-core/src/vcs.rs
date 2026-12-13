@@ -664,8 +664,8 @@ impl Vcs {
 							.try_fold(true, |inside, path| {
 								Ok::<_, anyhow::Error>(
 									inside
-										&& path.is_absolute()
-										&& resolved_path(path)?.starts_with(&self.root),
+										&& path.is_absolute() && resolved_path(path)?
+										.starts_with(&self.root),
 								)
 							})?;
 						if diff.trim().is_empty() && contained {
@@ -900,8 +900,11 @@ pub(crate) fn operation_files(config: &Config) -> BTreeMap<PathBuf, Option<Vec<u
 		files.extend([
 			config.main_file_for(scope),
 			config.managed_file_for(scope),
+			config.legacy_managed_file_for(scope),
 			config.legacy_flake_manifest_for(scope),
 			config.settings_file_for(scope),
+			config.legacy_settings_file_for(scope),
+			config.profile_module_for(scope),
 		]);
 	}
 	files
@@ -1512,11 +1515,11 @@ mod tests {
 	}
 
 	#[test]
-	fn engine_first_install_creates_missing_root_and_records_journal() {
+	fn engine_first_install_records_journal() {
 		let dir = crate::tests::temp_dir("vcs-first-install");
 		let config = dir.config();
 		let root = config.config_root();
-		fs::remove_dir(&root).unwrap();
+		crate::tests::main_files(&config);
 		let mut engine =
 			Engine::from_parts(config, Manifest::default(), Manifest::default(), Vec::new());
 		engine
@@ -1622,6 +1625,7 @@ mod tests {
 	fn engine_journals_early_return_success_and_not_failure() {
 		let dir = crate::tests::temp_dir("vcs-apply");
 		let config = dir.config();
+		crate::tests::main_files(&config);
 		let vcs = Vcs::new(&config).unwrap();
 		let mut engine =
 			Engine::from_parts(config, Manifest::default(), Manifest::default(), Vec::new());
@@ -1729,6 +1733,7 @@ mod tests {
 	fn journal_write_failure_warns_after_apply_and_releases_guard() {
 		let dir = crate::tests::temp_dir("vcs-write-failure");
 		let config = dir.config();
+		crate::tests::main_files(&config);
 		let vcs = Vcs::new(&config).unwrap();
 		fs::create_dir_all(vcs.journal_path.parent().unwrap()).unwrap();
 		let temporary = vcs.journal_path.with_extension("tmp");
@@ -1830,6 +1835,8 @@ mod tests {
 		fs::write(temp.vcs.root.join("home.nix"), "{ imports = []; }\n").unwrap();
 		let mut config = temp._dir.config();
 		config.config_dir = Some(temp.vcs.root.clone());
+		config.home_manager_main_file = Some(temp.vcs.root.join("home.nix"));
+		config.nixos_main_file = Some(temp.vcs.root.join("configuration.nix"));
 		// The test helper's environment override takes precedence over config_dir.
 		unsafe { std::env::set_var("NIXBOX_CONFIG_DIR", &temp.vcs.root) };
 		let vcs = Vcs::new(&config).unwrap();

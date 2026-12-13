@@ -163,6 +163,9 @@ pub enum Command {
 	/// Update every flake input and rebuild the whole system.
 	Update(commands::update::UpdateArgs),
 
+	/// Rebuild the targets whose quick-installed changes are not active yet.
+	Sync(commands::sync::SyncArgs),
+
 	/// List the packages nixbox manages.
 	List(commands::list::ListArgs),
 
@@ -241,12 +244,13 @@ impl Cli {
 			Some(Command::Apply(args)) => commands::apply::run(&args, &self.global).await,
 			Some(Command::Resume(args)) => commands::resume::run(&args, &self.global).await,
 			Some(Command::Update(args)) => commands::update::run(&args, &self.global).await,
+			Some(Command::Sync(args)) => commands::sync::run(&args, &self.global).await,
 			Some(Command::List(args)) => commands::list::run(&args, &self.global),
 			Some(Command::Scan) => commands::scan::run(&self.global),
 			Some(Command::Status) => commands::status::run(&self.global),
 			Some(Command::Doctor) => commands::doctor::run(&self.global).await,
 			Some(Command::Flake { action }) => commands::flake::run(&action, &self.global).await,
-			Some(Command::Config { action }) => commands::config::run(&action, &self.global),
+			Some(Command::Config { action }) => commands::config::run(&action, &self.global).await,
 			Some(Command::Telemetry { action }) => commands::telemetry::run(&action, &self.global),
 			Some(Command::Commit(args)) => commands::commit::run(&args, &self.global),
 			Some(Command::Completions { shell }) => {

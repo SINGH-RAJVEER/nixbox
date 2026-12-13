@@ -1461,8 +1461,7 @@ fn open_review(app: &mut NixboxApp, window: &mut Window, cx: &mut Context<Nixbox
 	let file = app
 		.session
 		.engine
-		.config
-		.settings_file_for(Target::NixosSystem)
+		.integration_file_for(Target::NixosSystem)
 		.display()
 		.to_string();
 	window.open_sheet(cx, move |sheet, _, cx| {

@@ -33,6 +33,10 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 
 `nixbox-cli config set dendritic-detection false` disables native discovery and uses conventional file placement. Set it to `true` to restore automatic dendritic handling. Saved work must be completed or discarded before changing modes. Disabled detection refuses writes or rebuilds in a dendritic tree; it does not convert the tree to a conventional layout.
 
+`nixbox-cli config set quick-install true` turns on [quick install](QUICK_INSTALL.md), the same setting the GUI and TUI use. `nixbox-cli install` and `nixbox-cli remove` then add the change to your profile with `nix profile` and leave the rebuild for `nixbox-cli sync`; `--rebuild` rebuilds straight away for one command.
+
+`nixbox-cli config set nix-indent spaces`, `nixbox-cli config set nix-indent-width 2`, and `nixbox-cli config set nix-blank-lines 0` set the style for generated Nix modules and new inline profile and Home Manager PATH imports. See [Formatting](MANAGED_FILES.md#formatting).
+
 | Command | Purpose |
 | --- | --- |
 | `nixbox-cli search <query>` | Search the active channel. `-n` limits the result count. Uses the local package catalog when one is available and falls back to live search otherwise; `--channel` always searches live. |
@@ -52,6 +56,7 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 | `nixbox-cli profile <setup\|teardown\|generations\|rollback>` | Move the target's packages into an independent profile and back, list its generations, or roll it back. See [Package profiles](#package-profiles). |
 | `nixbox-cli resume` | Finish work a previous run left behind: an interrupted rebuild, or a queue the TUI saved. `--discard` throws it away instead. |
 | `nixbox-cli update` | Update every flake input with `nix flake update`, rebuild NixOS, then switch a standalone Home Manager configuration if the flake has one. Rewrites nothing nixbox manages. Accepts `--dry-run` and `--yes`. See [Updating the system](#updating-the-system). |
+| `nixbox-cli sync` | Rebuild every target whose [quick-installed](QUICK_INSTALL.md) changes are not active yet, one at a time, and remove the temporary profile entries. Accepts `--dry-run` and `--yes`. |
 
 Each of these except `nixbox-cli update`, which takes only `--dry-run` and `--yes`, accepts:
 
@@ -71,7 +76,7 @@ By default every package change rebuilds NixOS or Home Manager. `nixbox-cli --ta
 
 | Command | Purpose |
 | --- | --- |
-| `nixbox-cli profile setup` | Rewrite the generated files in profile mode, add the PATH wiring, and rebuild once. Accepts the flags above. |
+| `nixbox-cli profile setup` | Move the target's packages into `nixbox.packages` in its main file, add the profile module and PATH wiring, and rebuild once. Accepts the flags above. |
 | `nixbox-cli profile teardown` | Move the packages back into the configuration and rebuild. The profile stays on disk until you delete it. |
 | `nixbox-cli profile generations` | List the profile's generations. |
 | `nixbox-cli profile rollback [--to <generation>]` | Point the profile at its previous generation, or at the one given. |
@@ -114,6 +119,12 @@ A rebuild is recorded in `state.json` before it starts and cleared when it reach
 
 The TUI queues operations and applies them in a batch, and saves that queue to the same file. `nixbox-cli resume` drains it one target at a time, in the order the queue first mentions each target, with one rebuild per target. `--dry-run` prints the queue without applying it, and `--discard` clears the file.
 
+## Configuration migration
+
+Enable the shared Experimental setting with `nixbox-cli config set config-migration true`. Run `nixbox-cli config migrate --dry-run` to see the tree for the selected target. Add `--verify` to compare evaluations during the preview. After reviewing the plan, use `nixbox-cli config migrate --yes` to verify and write the files. Run `nixbox-cli apply` to activate the configuration.
+
+See [Configuration migration](MANAGED_FILES.md#configuration-migration) for supported layouts and what moves into each file.
+
 ## Updating the system
 
 `nixbox-cli update` runs three steps in order and stops at the first failure: `nix flake update --flake <config dir>` as your own user, `sudo nixos-rebuild switch`, and `home-manager switch` when the flake has a `homeConfigurations.<user>` output. Without one, Home Manager is a NixOS module and the NixOS switch already applied it. A package profile is set by each configuration switch, so profiles follow the update without a separate step. The update is recorded in `state.json` like any rebuild, so `nixbox-cli resume` repeats a killed update, lock refresh included. The GUI Build page and the TUI Building tab start the same update. If a switch fails or the password prompt is cancelled, `flake.lock` keeps the new revisions; revert it from the version control tab, or run the update again once the failure is fixed. Resuming a killed update refreshes the inputs again, so it can pick up revisions newer than the interrupted run had.
@@ -127,7 +138,7 @@ The TUI queues operations and applies them in a batch, and saves that queue to t
 | `nixbox-cli flake list` | List the flake modules and packages NixBox manages for the active target. `--json` prints `repo`, `kind` (`module` or `package`), and `output` for each. |
 | `nixbox-cli flake add <owner/repo> [--output <path>]` | Add the flake as an input and wire an output into your configuration. `--output` selects an exact path from `flake info` and allows adding another output from the same repository. |
 | `nixbox-cli flake remove <owner/repo>` | Drop every output NixBox manages for the flake, and its input once nothing else uses it. Alias: `rm`. |
-| `nixbox-cli flake migrate <input>#<package>` | Move an existing hand-declared flake package into NixBox's generated module for the active target. `-a` migrates every eligible flake package in that target. |
+| `nixbox-cli flake migrate <input>#<package>` | Mark an existing hand-declared flake package in the active target's main file as managed by NixBox. `-a` migrates every eligible flake package in that target. |
 
 Without `--output`, `flake add` installs the flake's first package on the Home Manager target, falling back to a Home Manager module when it has no packages. On the NixOS target it installs a NixOS module when available and otherwise falls back to the first package. Default modules take priority over other named modules. Quote paths containing shell-special characters, for example `nixbox-cli flake add owner/repo --output 'packages.x86_64-linux."my.tool"'`. Packages can be selected for either target; NixOS and Home Manager modules can only be selected for their respective targets. `flake remove` keeps the root input when other files in the configuration still reference it. Outputs are discovered by evaluating the flake.
 
@@ -170,4 +181,4 @@ Help, generated completions, and recovery hints use the executable name you ran.
 
 `3` is separate from `1` so a script can tell "NixBox could not do it" from "Nix said no". A `3` means the files are already correct and `nixbox-cli apply` will retry the rebuild.
 
-For explicit managed-module conversion, preview with `nixbox-cli config migrate-dendritic --dry-run --json`, then apply with `--yes`. Add `--relocate` to move existing root-level dendritic files into the tree. Host/user or standalone-output flags select the migration destination. This command changes files without activating them.
+For explicit managed-module conversion, preview with `nixbox-cli config migrate-dendritic --dry-run --json`, then apply with `--yes`. The preview shows edits to existing modules and removal of old generated files. Host/user or standalone-output flags select the migration destination. This command changes files without activating them.

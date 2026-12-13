@@ -6,7 +6,7 @@ The shared telemetry module covers release adoption, interface usage, supported 
 
 ## Collection contract
 
-- Fresh installs and existing settings files without telemetry fields default to disabled. Upgrading never enables collection.
+- Fresh installs count app starts by default. Rebuild outcomes require opting in. Existing settings files with telemetry off or absent stay off on upgrade.
 - While disabled, create no telemetry worker, HTTP client, counters, queue, identifier, or telemetry files. Perform no telemetry DNS lookup or request. Ordinary Nix and GitHub functionality keeps its existing network behavior.
 - Collect only actions occurring during a valid consent period. Enabling collection never imports search history, manifests, recovery state, or earlier activity.
 - Disabling stops collection in the current process, discards pending reports, and cancels its active request. Other instances recheck saved consent before aggregating or sending. A request already transmitted cannot be recalled.

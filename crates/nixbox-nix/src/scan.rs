@@ -92,16 +92,16 @@ pub(crate) fn parse_flake_packages(raw: &str, target: ScanTarget) -> Vec<Externa
 		.into_iter()
 		.filter_map(|entry| {
 			let (input, package) = flake_package_token(&entry.token)?;
-			let migratable = entry.own_line
-				&& matches!(
-					(target, entry.source_attr.as_str()),
-					(ScanTarget::HomeManager, "home.packages")
-						| (ScanTarget::Nixos, "environment.systemPackages")
-				)
-				&& (entry
-					.token
-					.contains(".packages.${pkgs.stdenv.hostPlatform.system}.")
-					|| entry.token.contains(".packages.${pkgs.system}."));
+			let package_list = matches!(
+				(target, entry.source_attr.as_str()),
+				(ScanTarget::HomeManager, "home.packages")
+					| (ScanTarget::Nixos, "environment.systemPackages")
+			);
+			let system_output = entry
+				.token
+				.contains(".packages.${pkgs.stdenv.hostPlatform.system}.")
+				|| entry.token.contains(".packages.${pkgs.system}.");
+			let migratable = entry.own_line && package_list && system_output;
 			Some(ExternalFlakePackage {
 				input,
 				package,
@@ -192,7 +192,7 @@ fn list_entries(raw: &str, target: ScanTarget) -> Vec<ListEntry> {
 /// Splits `inputs.<input>.packages.<system>.<attr>` into the input as written
 /// and the unquoted package attribute. The system segment may be an
 /// interpolation, quoted or not, or a literal system name.
-fn flake_package_token(token: &str) -> Option<(String, String)> {
+pub(crate) fn flake_package_token(token: &str) -> Option<(String, String)> {
 	let rest = token.strip_prefix("inputs.")?;
 	let (input, rest) = take_attr(rest)?;
 	let rest = rest.strip_prefix(".packages.")?;
@@ -357,7 +357,7 @@ fn extract_entry(line: &str) -> Option<String> {
 
 /// Validates and normalises one package token. Returns the manifest-style
 /// name (with the `pkgs.` prefix stripped) on success.
-fn clean_token(token: &str, with_pkgs: bool) -> Option<String> {
+pub(crate) fn clean_token(token: &str, with_pkgs: bool) -> Option<String> {
 	if token.is_empty() {
 		return None;
 	}
