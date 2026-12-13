@@ -49,7 +49,7 @@ cargo install nixbox-tui   # installs the nixbox command
 cargo install nixbox-cli
 ```
 
-Stable releases use plain versions such as `0.4.5`. Nightly builds from `dev` use prerelease versions such as `0.4.6-nightly.20261025.123`. Install a published nightly explicitly with `cargo install nixbox --version '=0.4.6-nightly.20261025.123'`, or pin its Nix tag with `nix profile install github:SINGH-RAJVEER/nixbox/v0.4.6-nightly.20261025.123#nixbox-nightly`. Replace the example identifier with an existing published version. Both channels support the separate `nixbox-tui` and `nixbox-cli` packages. See [release preparation](docs/DEVELOPMENT.md#release-preparation) for the `--stable` and `--nightly` versioning flags.
+[Latest stable](https://github.com/SINGH-RAJVEER/nixbox/releases/latest) uses semantic release versions. [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) shows the current UTC build timestamp and the exact installation pins for Nix and Cargo.
 
 The flake defaults to the stable GUI on Linux and the stable TUI on macOS. Select `#nixbox`, `#nixbox-tui`, or `#nixbox-cli` for stable, and add `-nightly` to the output name to build from the checkout or exact nightly tag.
 
