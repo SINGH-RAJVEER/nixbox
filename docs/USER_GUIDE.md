@@ -32,7 +32,7 @@ At startup NixBox performs the following work:
 
 ## Tabs
 
-The always-visible tabs are `nixpkgs`, `Flakes`, `Installed`, `NixOS`, and `VCS`. The `Building` tab appears after a rebuild starts or when build output exists. The `Queue` tab appears while operations are waiting.
+The always-visible tabs are `nixpkgs`, `Flakes`, `Installed`, `NixOS`, and `VCS`. The `Building` tab appears after a rebuild starts, when build output exists, or while [quick installs](QUICK_INSTALL.md) wait for a sync. The `Queue` tab appears while operations are waiting.
 
 Use `Tab` and `Shift-Tab` to move between visible tabs. Selection wraps at the first and last row.
 
