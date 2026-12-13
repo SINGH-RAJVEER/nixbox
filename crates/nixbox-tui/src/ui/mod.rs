@@ -82,6 +82,33 @@ pub(crate) fn draw(f: &mut Frame, app: &App) {
 	if matches!(app.mode, Mode::SettingsSelect) {
 		popups::draw_settings_popup(f, app);
 	}
+	if let Some((_, message, fixes)) = &app.install_warning {
+		let area = f.area();
+		let width = area.width.min(76);
+		let height = area.height.min(12);
+		let popup = ratatui::layout::Rect::new(
+			area.x + (area.width - width) / 2,
+			area.y + (area.height - height) / 2,
+			width,
+			height,
+		);
+		let mut lines: Vec<_> = message.lines().map(ratatui::text::Line::from).collect();
+		for fix in fixes {
+			lines.push(ratatui::text::Line::from(fix.label()));
+		}
+		lines.push(ratatui::text::Line::from(if fixes.is_empty() {
+			"i Install anyway   Esc Cancel"
+		} else {
+			"f Apply the setting and install   i Install anyway   Esc Cancel"
+		}));
+		f.render_widget(ratatui::widgets::Clear, popup);
+		f.render_widget(
+			ratatui::widgets::Paragraph::new(lines)
+				.wrap(ratatui::widgets::Wrap { trim: true })
+				.block(titled_panel(app.theme(), Span::raw("Before installing"))),
+			popup,
+		);
+	}
 	if app.flake_picker.is_some() {
 		flakes::draw_output_picker(f, app);
 	}

@@ -15,6 +15,11 @@ pub(crate) fn restore(app: &mut App) {
 	if let Some(err) = &app.session.last_error {
 		app.status = format!("Previous run failed: {err}");
 	}
+	show_restored(app, restored);
+}
+
+/// Opens the tab that shows what was picked back up, and says so.
+pub(crate) fn show_restored(app: &mut App, restored: Restored) {
 	match restored {
 		Restored::Nothing => {}
 		Restored::Rebuild(label) => {

@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nixbox_config::{Config, Target};
+use nixbox_config::{CheckLevel, Config, RunOptions, Target};
 use nixbox_nix::build::{
 	BuildEvent, NIXOS_HOST, flake_has_home_configuration, home_manager_switch_cmd,
 	nixos_rebuild_switch_cmd, rebuild,
@@ -300,6 +300,15 @@ pub async fn run_activation_for(
 	tx: mpsc::Sender<BuildEvent>,
 	mut cancel: oneshot::Receiver<()>,
 ) {
+	if !config.run.retry_delay.is_zero() {
+		tokio::select! {
+			_ = &mut cancel => {
+				let _ = tx.send(BuildEvent::Cancelled).await;
+				return;
+			}
+			() = tokio::time::sleep(config.run.retry_delay) => {}
+		}
+	}
 	let config_dir = config.config_root();
 	// The VM build carries the profile inside its own system instead.
 	let activation = if builds_vm() && activation == Activation::Packages {
@@ -338,7 +347,13 @@ pub async fn run_activation_for(
 		Activation::Configuration => {
 			let command = tokio::select! {
 				command = resolve_for(&config, scope) => match command {
-					Ok(command) => command.escalated(&escalation).with_log(log),
+					Ok(command) => match &config.run.check {
+						Some(level) => match check_only(&command, *level) {
+							Some(check) => adjusted(check.with_log(log), &config.run),
+							None => { let _ = tx.send(BuildEvent::Finished(Err("this rebuild applies no flake configuration to check".into()))).await; return; }
+						},
+						None => adjusted(command.escalated(&escalation).with_log(log), &config.run),
+					},
 					Err(error) => { let _ = tx.send(BuildEvent::Finished(Err(error.to_string()))).await; return; }
 				},
 				_ = &mut cancel => {
@@ -367,15 +382,24 @@ pub async fn run_activation_for(
 				.into_iter()
 				.enumerate()
 				.map(|(step, command)| match step {
-					1 => command.escalated(&escalation).with_log(log),
-					_ => command.escalated(&escalation),
+					1 => adjusted(command.escalated(&escalation).with_log(log), &config.run),
+					0 => command.escalated(&escalation),
+					_ => adjusted(command.escalated(&escalation), &config.run),
 				})
 				.collect()
 		}
 	};
+	if config.run.collect_garbage
+		&& !run_commands(vec![garbage_collection()], &tx, &mut cancel).await
+	{
+		return;
+	}
 	warn_low_disk(&tx).await;
 	let managed = managed_attrs(&config, &[Target::HomeManager, Target::NixosSystem]);
-	let checks = config.preflight_eval && !builds_vm() && activation != Activation::Packages;
+	let checks = config.preflight_eval
+		&& config.run.check.is_none()
+		&& !builds_vm()
+		&& activation != Activation::Packages;
 	let commands = if checks && activation == Activation::Update {
 		// The lock update runs first, alone, so the new lock can be checked
 		// before anything switches onto it.
@@ -388,17 +412,26 @@ pub async fn run_activation_for(
 		}
 		let switches: Vec<RebuildCommand> = commands.collect();
 		for switch in &switches {
-			match run_check(switch, &managed, log, &tx, &mut cancel).await {
+			match run_check(switch, &managed, &config.run, log, &tx, &mut cancel).await {
 				Check::Passed => {}
-				Check::Cancelled => return,
-				Check::Failed(error) => {
-					report_broken_after_update(&config, switch, &tx).await;
-					if let Some(before) = &lock_before
-						&& std::fs::write(&lock_path, before).is_ok()
-					{
-						let _ = tx.send(BuildEvent::Line(UPDATE_RESTORED_NOTE.into())).await;
+				result => {
+					if matches!(result, Check::Failed(_)) {
+						report_broken_after_update(&config, switch, &tx).await;
 					}
-					let _ = tx.send(BuildEvent::Finished(Err(error))).await;
+					let restored = match &lock_before {
+						Some(before) => std::fs::write(&lock_path, before),
+						None => std::fs::remove_file(&lock_path),
+					};
+					let note = match restored {
+						Ok(()) => UPDATE_RESTORED_NOTE.into(),
+						Err(error) => format!("Could not restore {}: {error}", lock_path.display()),
+					};
+					let _ = tx.send(BuildEvent::Line(note)).await;
+					let verdict = match result {
+						Check::Failed(error) => BuildEvent::Finished(Err(error)),
+						_ => BuildEvent::Cancelled,
+					};
+					let _ = tx.send(verdict).await;
 					return;
 				}
 			}
@@ -407,9 +440,12 @@ pub async fn run_activation_for(
 	} else {
 		if checks {
 			for command in &commands {
-				match run_check(command, &managed, log, &tx, &mut cancel).await {
+				match run_check(command, &managed, &config.run, log, &tx, &mut cancel).await {
 					Check::Passed => {}
-					Check::Cancelled => return,
+					Check::Cancelled => {
+						let _ = tx.send(BuildEvent::Cancelled).await;
+						return;
+					}
 					Check::Failed(error) => {
 						let _ = tx.send(BuildEvent::Finished(Err(error))).await;
 						return;
@@ -488,6 +524,88 @@ fn profile_parent(scope: Target) -> anyhow::Result<()> {
 pub const UPDATE_RESTORED_NOTE: &str =
 	"This update would break the configuration, so flake.lock was restored. Nothing was switched.";
 
+/// How long old generations are kept when collecting garbage.
+pub const GARBAGE_AGE: &str = "14d";
+
+/// Deletes the user's generations older than [`GARBAGE_AGE`] and every
+/// store path nothing refers to. System generations need root and stay.
+#[must_use]
+pub fn garbage_collection() -> RebuildCommand {
+	RebuildCommand {
+		program: "nix-collect-garbage".into(),
+		args: vec!["--delete-older-than".into(), GARBAGE_AGE.into()],
+		envs: Vec::new(),
+		via_nixos_fallback: false,
+	}
+}
+
+/// Home Manager's own name for the extension `-b` sets; its activation
+/// moves a file in the way to `<file>.<extension>`.
+pub const HOME_MANAGER_BACKUP_ENV: &str = "HOME_MANAGER_BACKUP_EXT";
+
+/// `command` with this rebuild's one-off options applied.
+#[must_use]
+pub fn adjusted(mut command: RebuildCommand, run: &RunOptions) -> RebuildCommand {
+	let Some(target) = config_ref(&command).or_else(|| check_target(&command)) else {
+		return command;
+	};
+	if run.fallback {
+		command
+			.args
+			.extend(["--option", "fallback", "true"].map(String::from));
+	}
+	if let Some(extension) = &run.backup_extension
+		&& target.kind == ConfigKind::Home
+	{
+		command
+			.envs
+			.push((HOME_MANAGER_BACKUP_ENV.into(), extension.clone()));
+	}
+	command
+}
+
+/// The configuration a check command built by [`check_only`] or the
+/// pre-switch check targets.
+fn check_target(command: &RebuildCommand) -> Option<ConfigRef> {
+	(command.program.ends_with("nix")
+		&& command
+			.args
+			.first()
+			.is_some_and(|arg| arg == "eval" || arg == "build"))
+	.then_some(())?;
+	let installable = command.args.iter().find(|arg| arg.contains('#'))?;
+	let (root, attr) = installable.split_once('#')?;
+	let kind = if attr.starts_with("nixosConfigurations.") {
+		ConfigKind::Nixos
+	} else if attr.starts_with("homeConfigurations.") {
+		ConfigKind::Home
+	} else {
+		return None;
+	};
+	Some(ConfigRef {
+		root: root.into(),
+		kind,
+		name: String::new(),
+	})
+}
+
+/// A command that only checks what `switch` would apply, to `level`.
+#[must_use]
+pub fn check_only(switch: &RebuildCommand, level: CheckLevel) -> Option<RebuildCommand> {
+	let target = config_ref(switch)?;
+	let depth = match level {
+		CheckLevel::Evaluate => CheckDepth::Eval,
+		CheckLevel::Build => CheckDepth::Build,
+	};
+	let (program, args) = preflight::check_args(&target, depth);
+	Some(RebuildCommand {
+		program,
+		args,
+		envs: Vec::new(),
+		via_nixos_fallback: false,
+	})
+}
+
 /// The configuration a switch command applies, read from its `--flake`
 /// argument. `None` for commands that switch nothing, such as a VM build.
 #[must_use]
@@ -530,6 +648,7 @@ enum Check {
 async fn run_check(
 	switch: &RebuildCommand,
 	managed: &[String],
+	run: &RunOptions,
 	log: LogFormat,
 	tx: &mpsc::Sender<BuildEvent>,
 	cancel: &mut oneshot::Receiver<()>,
@@ -545,6 +664,7 @@ async fn run_check(
 		via_nixos_fallback: false,
 	}
 	.with_log(log);
+	let check = adjusted(check, run);
 	let _ = tx
 		.send(BuildEvent::Line(format!("$ {}", check.display())))
 		.await;
@@ -589,7 +709,6 @@ async fn run_check(
 				}
 				Some(BuildEvent::Finished(Ok(()))) if stop_tx.is_some() => break Check::Passed,
 				Some(BuildEvent::Finished(Ok(())) | BuildEvent::Cancelled) => {
-					let _ = tx.send(BuildEvent::Cancelled).await;
 					break Check::Cancelled;
 				}
 				Some(BuildEvent::Finished(Err(error))) => break Check::Failed(error),
@@ -602,6 +721,26 @@ async fn run_check(
 		let dry = preflight::parse_dry_run(&output);
 		if let Some(note) = local_build_note(&dry, managed) {
 			let _ = tx.send(BuildEvent::Line(note)).await;
+		}
+		if run.backup_extension.is_none() {
+			let homes = tokio::select! {
+				_ = &mut *cancel => {
+					return Check::Cancelled;
+				}
+				result = tokio::time::timeout(
+					std::time::Duration::from_secs(10), preflight::home_file_targets(&config)
+				) => result.ok().and_then(Result::ok).unwrap_or_default(),
+			};
+			for (home, targets) in homes {
+				for path in preflight::clobbered(&home, &targets) {
+					let _ = tx
+						.send(BuildEvent::Line(format!(
+							"Warning: Home Manager may need to back up {}",
+							path.display()
+						)))
+						.await;
+				}
+			}
 		}
 	}
 	outcome

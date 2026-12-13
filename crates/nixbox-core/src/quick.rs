@@ -85,6 +85,9 @@ impl QuickState {
 			last_error: saved.last_error,
 			last_failure: saved.last_failure,
 			held_back: saved.held_back,
+			last_good: saved.last_good,
+			bisect: saved.bisect,
+			history: saved.history,
 			..self.clone().into_persisted()
 		}
 		.save()

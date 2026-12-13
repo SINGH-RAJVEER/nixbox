@@ -31,6 +31,9 @@ use crate::report::LogReporter;
 use crate::state::{InProgress, PersistedState};
 use crate::telemetry::{self, ActivationAttempt, Telemetry};
 
+#[path = "session_recovery.rs"]
+mod recovery;
+
 /// Lines kept in the build log. Older lines are dropped first.
 pub const LOG_LIMIT: usize = 1000;
 
@@ -123,6 +126,21 @@ pub struct Session {
 	pub held_back: Vec<HeldBack>,
 	/// Every error nix printed during the current rebuild, oldest first.
 	errors: Vec<String>,
+	/// The nixpkgs of the last successful configuration rebuild, which a
+	/// package can be pinned to.
+	pub last_good: Option<nixbox_nix::preflight::LockedNixpkgs>,
+	/// The search for the package that breaks a failed batch, if one runs.
+	pub bisect: Option<crate::failure::Bisect>,
+	/// Packages that failed, and on which nixpkgs, newest last.
+	pub history: Vec<crate::failure::FailureRecord>,
+	/// What the batch being rebuilt changed, so a failure can be undone.
+	batch: Option<recovery::BatchRecord>,
+	/// Options for the next rebuild only.
+	next_run: nixbox_config::RunOptions,
+	/// The running build only checks the configuration, for a bisection.
+	checking: bool,
+	/// A network failure was already retried automatically.
+	network_retried: bool,
 	/// Unsynced targets and recorded profile entries, as last read from or
 	/// written to `state.json`, which every front-end shares.
 	pub quick: QuickState,
@@ -158,6 +176,34 @@ impl Session {
 	pub(crate) fn clear_recovery_block(&mut self) {
 		self.recovery_blocked = false;
 	}
+
+	/// Moves onto `engine`'s configuration. The last failure, the batch it
+	/// could undo, and the nixpkgs history belong to the old configuration,
+	/// so they are dropped rather than relabelled as the new one's. Work
+	/// saved for the new configuration is picked up instead of overwritten.
+	pub(crate) fn switch_engine(&mut self, engine: Engine) -> Restored {
+		let previous = self.engine.config.identity();
+		self.engine = engine;
+		self.last_error = None;
+		self.last_failure = None;
+		self.batch = None;
+		self.errors.clear();
+		self.last_good = None;
+		self.history.clear();
+		self.network_retried = false;
+		self.clear_recovery_block();
+		let identity = self.engine.config.identity();
+		// Nothing of the saved work was loaded while another configuration
+		// was selected, so persisting now would erase it.
+		if identity != previous
+			&& PersistedState::load().is_some_and(|saved| saved.context == Some(identity))
+		{
+			return self.load_saved(false);
+		}
+		self.persist();
+		Restored::Nothing
+	}
+
 	/// Wraps `engine`, returning the session and the receiver its rebuilds
 	/// report to. Rebuilds are spawned on the tokio runtime this is called
 	/// from, if any; see [`Session::with_runtime`] otherwise.
@@ -174,6 +220,13 @@ impl Session {
 			last_failure: None,
 			held_back: Vec::new(),
 			errors: Vec::new(),
+			last_good: None,
+			bisect: None,
+			history: Vec::new(),
+			batch: None,
+			next_run: nixbox_config::RunOptions::default(),
+			checking: false,
+			network_retried: false,
 			quick: QuickState::default(),
 			sync_pending: false,
 			build: None,
@@ -316,7 +369,8 @@ impl Session {
 		Some(op)
 	}
 
-	/// Forgets the last rebuild failure once the user has seen it.
+	/// Forgets the last rebuild failure once the user has seen it. Work its
+	/// recovery actions paused stays queued until the user applies it.
 	pub fn dismiss_error(&mut self) {
 		let failure = self.last_failure.take();
 		if self.last_error.take().is_some() || failure.is_some() {
@@ -327,9 +381,14 @@ impl Session {
 	/// What can be done about the last failed rebuild, best first.
 	#[must_use]
 	pub fn remedies(&self) -> Vec<Remedy> {
+		if self.is_building() {
+			return Vec::new();
+		}
 		self.last_failure
 			.as_ref()
-			.map(|failed| failure::remedies(&self.engine, failed))
+			.map(|failed| {
+				failure::remedies(&self.engine, failed, &self.remedy_context(failed.scope))
+			})
 			.unwrap_or_default()
 	}
 
@@ -338,6 +397,9 @@ impl Session {
 	/// manifest and rebuilds straight away. The failed batch is already in
 	/// the manifest, so neither runs its ops again.
 	pub fn apply_remedy(&mut self, remedy: Remedy) -> Result<Enqueued, String> {
+		if !self.context_available() || !self.remedies().contains(&remedy) {
+			return Err("This recovery action is no longer available.".into());
+		}
 		match remedy {
 			Remedy::Allow { scope, changes } => {
 				self.last_failure = None;
@@ -363,18 +425,24 @@ impl Session {
 						scope.label()
 					));
 				}
-				if let Err(error) = self.engine.write_manifest(scope) {
-					self.engine.manifest_for_mut(scope).add(&package);
-					return Err(format!("Could not leave out {package}: {error:#}"));
-				}
 				self.held_back.push(HeldBack {
 					scope,
 					package: package.clone(),
 				});
+				if let Err(error) = self
+					.save_recovery()
+					.and_then(|()| self.engine.write_manifest(scope).map(|_| ()))
+				{
+					self.held_back.pop();
+					self.engine.manifest_for_mut(scope).add(&package);
+					self.persist();
+					return Err(format!("Could not leave out {package}: {error:#}"));
+				}
+				let activation = self.remedy_activation();
 				self.last_failure = None;
 				let label = format!("rebuild {} without {package}", scope.label());
 				// Starting clears the log, so the note follows it.
-				self.start_rebuild(scope, label.clone());
+				self.start_activation(scope, label.clone(), activation);
 				if !self.is_building() {
 					self.held_back.pop();
 					self.engine.manifest_for_mut(scope).add(&package);
@@ -390,6 +458,18 @@ impl Session {
 				));
 				Ok(Enqueued::Started(label))
 			}
+			Remedy::Replace { scope, from, to } => self.replace_package(scope, from, to),
+			Remedy::Pin {
+				scope,
+				package,
+				locked,
+			} => self.pin(scope, package, locked),
+			Remedy::Prioritize { scope, package } => self.prioritize(scope, package),
+			Remedy::Retry { scope, fallback } => self.retry(scope, fallback),
+			Remedy::Backup { scope } => self.backup_and_rebuild(scope),
+			Remedy::CollectGarbage { scope } => self.collect_garbage_and_rebuild(scope),
+			Remedy::Undo { scope } => self.undo(scope),
+			Remedy::Bisect { scope, packages } => self.start_bisect(scope, packages),
 		}
 	}
 
@@ -458,6 +538,14 @@ impl Session {
 			}
 			let mut activation = crate::Activation::Packages;
 			let mut applied = 0_usize;
+			let mut record = recovery::BatchRecord {
+				scope,
+				packages: Self::installed_by(&batch),
+				files: crate::vcs::operation_files(&self.engine.config),
+				journal: crate::vcs::journal_len(&self.engine.config),
+				written: Default::default(),
+				written_journal: 0,
+			};
 			for op in batch {
 				let required = self.engine.activation_for(std::slice::from_ref(&op));
 				let mut reporter = LogReporter::new();
@@ -484,6 +572,12 @@ impl Session {
 				continue;
 			}
 			let label = format!("apply {applied} queued {} change(s)", scope.label());
+			record.written = crate::vcs::operation_files(&self.engine.config);
+			record
+				.files
+				.retain(|path, before| record.written.get(path) != Some(before));
+			record.written_journal = crate::vcs::journal_len(&self.engine.config);
+			self.batch = Some(record);
 			self.start_activation(scope, label.clone(), activation);
 			return Some(label);
 		}
@@ -695,22 +789,40 @@ impl Session {
 		self.log.clear();
 		self.errors.clear();
 		self.progress.start(&label);
-		let syncs = quick::syncs(scope, activation);
+		// A check-only run activates nothing, so it syncs nothing.
+		let syncs = if self.next_run.check.is_some() {
+			Vec::new()
+		} else {
+			quick::syncs(scope, activation)
+		};
+		if !self.next_run.retry_delay.is_zero() {
+			self.log
+				.push("Waiting three seconds before retrying the network error.".into());
+		} else if !self.checking {
+			self.network_retried = false;
+		}
 		self.refresh_quick();
 		let cleanup = self.quick.cleanup_for(&syncs);
+		// A check or a package search step activates nothing.
+		let attempt = if self.next_run.check.is_some() || self.checking {
+			None
+		} else {
+			self.telemetry.begin_activation(scope, activation)
+		};
 		self.build = Some(ActiveBuild {
 			scope,
 			label,
 			activation,
 			cancel: Some(cancel_tx),
-			attempt: self.telemetry.begin_activation(scope, activation),
+			attempt,
 			quick: None,
 			syncs,
 			cleanup: cleanup.clone(),
 		});
 		self.persist();
 
-		let config = self.engine.config.clone();
+		let mut config = self.engine.config.clone();
+		config.run = std::mem::take(&mut self.next_run);
 		let escalation = self.escalation.clone();
 		let session_tx = self.build_tx.clone();
 		let task = async move {
@@ -789,14 +901,25 @@ impl Session {
 				None
 			}
 			BuildEvent::Finished(result) => {
-				let scope = self.build.as_ref().map(|build| build.scope);
+				if self.checking {
+					return Some(self.finish_check(result));
+				}
 				// A quick install changes the profile, not the configuration,
-				// so it says nothing about packages held back from it.
-				let rebuilt = self
+				// so its failure leaves nothing to recover there.
+				let failed = self
 					.build
 					.as_ref()
 					.filter(|build| build.quick.is_none())
-					.map(|build| build.scope);
+					.map(|build| (build.scope, build.activation));
+				// Only a configuration activation can validate the manifest.
+				let rebuilt = self
+					.build
+					.as_ref()
+					.filter(|build| {
+						build.activation != crate::Activation::Packages && build.quick.is_none()
+					})
+					.map(|build| build.syncs.clone())
+					.unwrap_or_default();
 				self.progress.finish(if result.is_ok() {
 					Outcome::Succeeded
 				} else {
@@ -811,8 +934,14 @@ impl Session {
 					Ok(()) => {
 						self.last_error = None;
 						self.last_failure = None;
-						if let Some(scope) = rebuilt {
+						for &scope in &rebuilt {
 							self.restore_held_back(scope);
+						}
+						if self.held_back.is_empty() || !rebuilt.is_empty() {
+							self.batch = None;
+						}
+						if !rebuilt.is_empty() {
+							self.record_success();
 						}
 						self.engine.refresh_externals();
 						self.persist();
@@ -826,23 +955,53 @@ impl Session {
 					}
 					Err(error) => {
 						self.last_error = Some(format!("{label}: {error}"));
-						self.last_failure = scope.and_then(|scope| {
-							nixbox_nix::failure::classify(&self.errors)
-								.map(|failure| FailedRebuild { scope, failure })
+						// An update writes no batch, so one left by an earlier
+						// failure is not what broke it.
+						let batch = match (&self.batch, failed) {
+							(Some(batch), Some((scope, activation)))
+								if batch.scope == scope
+									&& activation != crate::Activation::Update =>
+							{
+								batch.packages.clone()
+							}
+							_ => Vec::new(),
+						};
+						self.last_failure = failed.map(|(scope, activation)| FailedRebuild {
+							scope,
+							failure: nixbox_nix::failure::classify(&self.errors).unwrap_or_else(
+								|| nixbox_nix::failure::RebuildFailure {
+									kind: nixbox_nix::failure::FailureKind::Other,
+									summary: error.clone(),
+								},
+							),
+							batch,
+							activation,
 						});
 						self.errors.clear();
 						self.sync_pending = false;
+						let retry = self.last_failure.clone().and_then(|failed| {
+							self.remember_failure(&failed);
+							self.auto_retry(&failed)
+						});
 						self.persist();
 						BuildEnded::Failed {
 							label,
 							error,
-							next: self.drain(),
+							next: retry.or_else(|| {
+								if self.remedies().is_empty() {
+									self.drain()
+								} else {
+									None
+								}
+							}),
 						}
 					}
 				};
 				Some(ended)
 			}
 			BuildEvent::Cancelled => {
+				self.checking = false;
+				self.end_bisect();
 				self.progress.finish(Outcome::Cancelled);
 				let label = self.finish_build(telemetry::Outcome::Cancelled);
 				self.sync_pending = false;
@@ -902,8 +1061,16 @@ impl Session {
 	}
 
 	/// Picks up what the last run left in `state.json`: an interrupted
-	/// rebuild is run again, otherwise waiting ops are drained.
+	/// rebuild is run again, otherwise waiting ops are drained. A queue
+	/// saved alongside a failure stays paused, as it was when the failure
+	/// paused it: the batch Undo needs is not saved, so the remedies offered
+	/// now cannot tell whether it was.
 	pub fn restore(&mut self) -> Restored {
+		self.load_saved(true)
+	}
+
+	/// [`Session::restore`], draining a saved queue only when `drain` is set.
+	fn load_saved(&mut self, drain: bool) -> Restored {
 		if !self.persistent {
 			return Restored::Nothing;
 		}
@@ -917,10 +1084,34 @@ impl Session {
 			self.log.push(error.to_string());
 			return Restored::Nothing;
 		}
-		self.last_error = saved.last_error;
-		self.last_failure = saved.last_failure;
-		self.held_back = saved.held_back;
+		let identity = self.engine.config.identity();
+		// Another configuration's error would be shown as this one's.
+		if saved
+			.context
+			.as_ref()
+			.is_none_or(|context| context == &identity)
+		{
+			self.last_error = saved.last_error;
+		}
+		if saved.context.as_ref() == Some(&identity) {
+			self.last_failure = saved.last_failure;
+			self.held_back = saved.held_back;
+			self.last_good = saved.last_good;
+			self.history = saved.history;
+		}
+		// Queued first, so putting a search's packages back persists it.
 		self.queue.extend(saved.pending_queue);
+		// A step that was cut off proves nothing; put its packages back.
+		self.bisect = saved.bisect;
+		if self.bisect.is_some() {
+			self.end_bisect();
+			if self.bisect.is_some() {
+				return Restored::Nothing;
+			}
+			self.log.push(
+				"A package search was interrupted; its packages are back in the manifest.".into(),
+			);
+		}
 
 		if let Some(ip) = saved.in_progress {
 			// The manifest was written before the rebuild was killed, so
@@ -933,7 +1124,7 @@ impl Session {
 			self.start_activation(ip.scope, label.clone(), ip.activation);
 			return Restored::Rebuild(label);
 		}
-		if self.queue.is_empty() {
+		if !drain || self.queue.is_empty() || self.last_failure.is_some() {
 			return Restored::Nothing;
 		}
 		let queued = self.queue.len();
@@ -985,9 +1176,17 @@ impl Session {
 	/// Writes the part of the session that must survive a crash. Failing to
 	/// is swallowed: it only costs the ability to resume.
 	pub fn persist(&self) {
-		if !self.persistent || !self.context_available() {
-			return;
+		let _ = self.save_recovery();
+	}
+
+	fn save_recovery(&self) -> anyhow::Result<()> {
+		if !self.persistent {
+			return Ok(());
 		}
+		anyhow::ensure!(
+			self.context_available(),
+			"The configuration identity changed."
+		);
 		let snapshot = PersistedState {
 			context: Some(self.engine.config.identity()),
 			pending_queue: self.queue.iter().cloned().collect(),
@@ -996,7 +1195,7 @@ impl Session {
 			in_progress: self
 				.build
 				.as_ref()
-				.filter(|build| build.quick.is_none())
+				.filter(|build| build.quick.is_none() && !self.checking)
 				.map(|build| InProgress {
 					scope: build.scope,
 					label: build.label.clone(),
@@ -1005,11 +1204,14 @@ impl Session {
 			last_error: self.last_error.clone(),
 			last_failure: self.last_failure.clone(),
 			held_back: self.held_back.clone(),
+			last_good: self.last_good.clone(),
+			bisect: self.bisect.clone(),
+			history: self.history.clone(),
 			// Quick-install state is written on its own by whichever front-end
 			// changes it; keep what is on disk.
 			..QuickState::load().into_persisted()
 		};
-		let _ = snapshot.save();
+		snapshot.save()
 	}
 
 	fn context_available(&self) -> bool {
@@ -1245,6 +1447,162 @@ mod tests {
 			std::fs::read_to_string(session.engine.config.managed_file_for(Target::NixosSystem))
 				.expect("manifest written back");
 		assert!(written.contains("discord"));
+	}
+
+	#[test]
+	fn an_unclassified_failure_can_be_narrowed_down_without_switching() {
+		use super::{Remedy, recovery};
+
+		let dir = temp_dir("session-bisect");
+		crate::tests::main_files(&dir.config());
+		let mut session = session(dir.config());
+		let scope = Target::NixosSystem;
+		for package in ["a", "b"] {
+			session.engine.manifest_for_mut(scope).add(package);
+		}
+		let _cancel = session.fake_build(scope, "apply two packages");
+		session.batch = Some(recovery::BatchRecord {
+			scope,
+			packages: vec!["a".into(), "b".into()],
+			files: Default::default(),
+			journal: 0,
+			written: Default::default(),
+			written_journal: 0,
+		});
+		session.on_build_event(BuildEvent::Finished(Err("unclassified".into())));
+		let remedy = session
+			.remedies()
+			.into_iter()
+			.find(|remedy| matches!(remedy, Remedy::Bisect { .. }))
+			.expect("batch diagnosis is offered");
+		assert!(matches!(
+			session.apply_remedy(remedy),
+			Ok(Enqueued::Started(_))
+		));
+		assert!(session.checking);
+		assert!(!session.engine.is_tracked("a", scope));
+		session.on_build_event(BuildEvent::Finished(Ok(())));
+		assert!(session.checking);
+		session.enqueue(install("hello", Target::HomeManager));
+		session.on_build_event(BuildEvent::Finished(Ok(())));
+		assert!(!session.is_building());
+		assert_eq!(session.queue.len(), 1, "the culprit's remedies run first");
+		assert!(session.engine.is_tracked("a", scope));
+		assert!(session.engine.is_tracked("b", scope));
+		assert!(session.remedies().contains(&Remedy::HoldBack {
+			scope,
+			package: "a".into()
+		}));
+	}
+
+	/// A persisting session on `config`, which reads and writes `state.json`.
+	fn persisting(config: nixbox_config::Config) -> Session {
+		Session::new(Engine::from_parts(
+			config,
+			Manifest::default(),
+			Manifest::default(),
+			Vec::new(),
+		))
+		.0
+	}
+
+	#[test]
+	fn a_queue_saved_with_a_failure_stays_paused_after_a_restart() {
+		let dir = temp_dir("session-restore-paused");
+		let config = dir.config();
+		crate::PersistedState {
+			context: Some(config.identity()),
+			pending_queue: vec![install("hello", Target::HomeManager)],
+			last_failure: Some(crate::failure::FailedRebuild {
+				scope: Target::NixosSystem,
+				failure: nixbox_nix::failure::RebuildFailure {
+					kind: nixbox_nix::failure::FailureKind::Other,
+					summary: "exit 1".into(),
+				},
+				batch: vec!["a".into()],
+				activation: crate::Activation::Configuration,
+			}),
+			..Default::default()
+		}
+		.save()
+		.unwrap();
+		let mut session = persisting(config);
+
+		assert_eq!(session.restore(), super::Restored::Nothing);
+		assert!(!session.is_building());
+		assert_eq!(session.queue.len(), 1);
+		assert!(session.last_failure.is_some());
+	}
+
+	#[test]
+	fn selecting_the_configuration_that_owns_saved_work_picks_it_up() {
+		let dir = temp_dir("session-owner-switch");
+		let mut owner = dir.config();
+		owner.home_user = Some("alice".into());
+		let mut other = dir.config();
+		other.home_user = Some("bob".into());
+		crate::PersistedState {
+			context: Some(owner.identity()),
+			pending_queue: vec![install("hello", Target::HomeManager)],
+			..Default::default()
+		}
+		.save()
+		.unwrap();
+		let mut session = persisting(other);
+		assert_eq!(session.restore(), super::Restored::Nothing);
+		assert!(session.queue.is_empty());
+
+		let engine = Engine::from_parts(
+			owner.clone(),
+			Manifest::default(),
+			Manifest::default(),
+			Vec::new(),
+		);
+		assert_eq!(
+			session.change_engine(engine).unwrap(),
+			super::Restored::Nothing
+		);
+		assert_eq!(session.queue.len(), 1);
+		assert!(!session.is_building(), "the saved queue stays paused");
+		let saved = crate::PersistedState::load().unwrap();
+		assert_eq!(saved.context, Some(owner.identity()));
+		assert_eq!(saved.pending_queue.len(), 1);
+	}
+
+	#[test]
+	fn undo_checks_for_external_edits_before_restoring_the_batch() {
+		use super::{Remedy, recovery};
+
+		let dir = temp_dir("session-undo");
+		crate::tests::main_files(&dir.config());
+		let mut session = session(dir.config());
+		let scope = Target::NixosSystem;
+		let path = session.engine.config.managed_file_for(scope);
+		let original = std::fs::read(&path).expect("read main file");
+		session.engine.manifest_for_mut(scope).add("hello");
+		session
+			.engine
+			.write_manifest(scope)
+			.expect("write failed batch");
+		let written = std::fs::read(&path).expect("read manifest");
+		session.batch = Some(recovery::BatchRecord {
+			scope,
+			packages: vec!["hello".into()],
+			files: [(path.clone(), Some(original.clone()))].into(),
+			journal: 0,
+			written: [(path.clone(), Some(written.clone()))].into(),
+			written_journal: crate::vcs::journal_len(&session.engine.config),
+		});
+		let _cancel = session.fake_build(scope, "apply hello");
+		session.on_build_event(BuildEvent::Finished(Err("rebuild failed".into())));
+		let remedy = Remedy::Undo { scope };
+		assert!(session.remedies().contains(&remedy));
+		std::fs::write(&path, b"# external edit").expect("edit manifest");
+		assert!(session.apply_remedy(remedy.clone()).is_err());
+		assert_eq!(std::fs::read(&path).unwrap(), b"# external edit");
+		std::fs::write(&path, written).expect("restore failed batch");
+		assert!(session.apply_remedy(remedy).is_ok());
+		assert_eq!(std::fs::read(&path).unwrap(), original);
 	}
 
 	#[test]

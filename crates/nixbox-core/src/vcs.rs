@@ -905,6 +905,7 @@ pub(crate) fn operation_files(config: &Config) -> BTreeMap<PathBuf, Option<Vec<u
 			config.settings_file_for(scope),
 			config.legacy_settings_file_for(scope),
 			config.profile_module_for(scope),
+			config.overrides_file_for(scope),
 		]);
 	}
 	files
@@ -960,6 +961,27 @@ impl AppliedJournal {
 		journal.entries.extend(message::entries(op, &changed_files));
 		self.vcs.write_journal(&journal)
 	}
+}
+
+/// How many operations the pending journal holds, so an undo can drop the
+/// ones recorded after this point. Zero without a repository.
+pub(crate) fn journal_len(config: &Config) -> usize {
+	Vcs::new(config)
+		.and_then(|vcs| vcs.read_journal())
+		.map_or(0, |journal| journal.entries.len())
+}
+
+/// Drops the journal entries recorded after `len`, after their files were
+/// put back, so the next commit message does not describe undone work.
+pub(crate) fn truncate_journal(config: &Config, len: usize) -> Result<()> {
+	let vcs = Vcs::new(config)?;
+	let _lock = vcs.lock()?;
+	let mut journal = vcs.read_journal()?;
+	if journal.entries.len() > len {
+		journal.entries.truncate(len);
+		vcs.write_journal(&journal)?;
+	}
+	Ok(())
 }
 
 // Resolve existing ancestors too, so deleted files and symlinked directories

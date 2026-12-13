@@ -115,10 +115,11 @@ fn activation_and_environment_failures() {
 		})
 	);
 	assert_eq!(
-		classify(&["error: Cannot build '/nix/store/z91qddwj7wi5cy096nqchdfy7a83gpjs-system-path.drv'.\n       Reason: builder failed with exit code 255.\n       Last 4 log lines:\n       > pkgs.buildEnv error: two given paths contain a conflicting subpath:\n       >   `/nix/store/a-foo/bin/x' and\n       >   `/nix/store/b-bar/bin/x'\n       > hint: this may be caused by two different versions of the same package in buildEnv's `paths` parameter".into()])
+		classify(&["error: Cannot build '/nix/store/z91qddwj7wi5cy096nqchdfy7a83gpjs-system-path.drv'.\n       Reason: builder failed with exit code 255.\n       Last 4 log lines:\n       > pkgs.buildEnv error: two given paths contain a conflicting subpath:\n       >   `/nix/store/z91qddwj7wi5cy096nqchdfy7a83gpjs-fd-10.5.2/bin/fd' and\n       >   `/nix/store/h7j03kfnx6x5hmwfx7ng3z7xicx4bhix-fdclone-1.0/bin/fd'\n       > hint: this may be caused by two different versions of the same package in buildEnv's `paths` parameter".into()])
 			.map(|found| found.kind),
 		Some(FailureKind::Collision {
-			path: "/nix/store/a-foo/bin/x".into()
+			path: "/nix/store/z91qddwj7wi5cy096nqchdfy7a83gpjs-fd-10.5.2/bin/fd".into(),
+			owners: vec!["fd-10.5.2".into(), "fdclone-1.0".into()],
 		})
 	);
 	assert_eq!(
@@ -134,4 +135,28 @@ fn pnames_drop_the_version() {
 	assert_eq!(pname("discord-1.0.171"), "discord");
 	assert_eq!(pname("python3.12-requests-2.32.3"), "python3.12-requests");
 	assert_eq!(pname("no-version"), "no-version");
+}
+
+#[test]
+fn removal_messages_name_their_replacement() {
+	assert_eq!(
+		replacement("'zyn-fusion' has been renamed to/replaced by 'zynaddsubfx'").as_deref(),
+		Some("zynaddsubfx")
+	);
+	assert_eq!(
+		replacement("'adb-sync' has been removed. Use 'better-adb-sync' instead.").as_deref(),
+		Some("better-adb-sync")
+	);
+	assert_eq!(
+		replacement("'_2048-cli' has been removed due to archived upstream. Consider using '_2048-in-terminal' instead.").as_deref(),
+		Some("_2048-in-terminal")
+	);
+	assert_eq!(
+		replacement("python27 has been removed from the top-level package set; Python 2 is end-of-life. Use `python3` instead.").as_deref(),
+		Some("python3")
+	);
+	assert_eq!(
+		replacement("'foo' has been removed as it was unmaintained"),
+		None
+	);
 }
