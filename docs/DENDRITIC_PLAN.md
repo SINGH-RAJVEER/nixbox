@@ -33,9 +33,9 @@ Dedicated package lines in exclusively connected source modules can be migrated 
 ## Disposable VM workflow
 
 ```sh
-just vm-dendritic-seed ~/.config/nixos-dendritic
-just vm-dendritic-cli --target nixos install hello --no-rebuild --yes
-just vm-dendritic-cli --target home-manager install cowsay --no-rebuild --yes
+bash vm/dendritic.sh seed ~/.config/nixos-dendritic
+devenv shell -- bash vm/dendritic.sh cli --target nixos install hello --no-rebuild --yes
+devenv shell -- bash vm/dendritic.sh cli --target home-manager install cowsay --no-rebuild --yes
 just vm-dendritic-build
 just vm-dendritic
 ```
