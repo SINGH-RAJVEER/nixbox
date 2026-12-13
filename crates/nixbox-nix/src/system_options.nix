@@ -155,8 +155,6 @@ let
 		readOnly = selected.metadata.readOnly;
 		priority = attempt (selected.option.highestPrio or 1500);
 	};
-
-	selected = lookup query.path;
 in
 	if query.mode == "hosts" then builtins.attrNames (flake.nixosConfigurations or { })
 	else if query.mode == "catalog" then { options = map (entry: entry.metadata) entries; }
@@ -167,5 +165,4 @@ in
 			in if found == null then [ ] else [ (inspect path found // editing found) ]
 		) query.paths;
 	}
-	else if selected == null then throw "The selected option is no longer declared. Reload the schema."
-	else inspect query.path selected
+	else throw "Unknown query mode ${query.mode}."

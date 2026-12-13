@@ -1307,6 +1307,15 @@ pub struct ShownSection {
 	pub entries: Vec<Shown>,
 }
 
+/// How many of `page`'s settings this host declares.
+#[must_use]
+pub fn page_size(page: SettingsPage, options: &[SystemOption], index: &SchemaIndex) -> usize {
+	page_sections(page, options, index)
+		.iter()
+		.map(|section| section.entries.len())
+		.sum()
+}
+
 /// `page`'s sections with the entries this host declares. Empty sections
 /// are dropped.
 #[must_use]

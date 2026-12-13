@@ -10,6 +10,7 @@ use nixbox_nix::options::{
 	OptionEntry, OptionKind, OptionQuery, OptionSet, OptionSource, fetch_options_from,
 };
 use nixbox_nix::settings::{OptionPath, SettingValue, SettingsManifest, option_path_display};
+use nixbox_nix::system_options::EditableOption;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -358,6 +359,19 @@ impl Session {
 				.map(|change| change.value.clone()),
 			_ => None,
 		})
+	}
+
+	/// What the NixOS `option` is set to once queued work applies.
+	#[must_use]
+	pub fn nixos_baseline(&self, option: &EditableOption) -> Option<SettingValue> {
+		match self.queued_option(Target::NixosSystem, &option.entry.path) {
+			Some(queued) => queued,
+			None => option
+				.entry
+				.value
+				.as_ref()
+				.and_then(|value| option.entry.kind.setting(value)),
+		}
 	}
 }
 

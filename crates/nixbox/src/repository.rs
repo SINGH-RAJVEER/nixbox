@@ -10,6 +10,8 @@ use gpui_kit::{
 	AppContext as _, Context, Entity, ScrollStrategy, SharedString, Task, UniformListScrollHandle,
 	Window,
 };
+use nixbox_core::vcs::diff::{self, FileDiff};
+pub use nixbox_core::vcs::diff::{Change, Kind as Line};
 use nixbox_core::vcs::{Backend, Repository, Review, Vcs, Visibility};
 
 use crate::app::NixboxApp;
@@ -93,50 +95,6 @@ pub fn nearest_backend(config_dir: &Path) -> Option<Backend> {
 	})
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
-	Added,
-	Deleted,
-	Renamed,
-	Modified,
-}
-
-impl Change {
-	pub fn letter(self) -> &'static str {
-		match self {
-			Change::Added => "A",
-			Change::Deleted => "D",
-			Change::Renamed => "R",
-			Change::Modified => "M",
-		}
-	}
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileDiff {
-	pub path: String,
-	pub change: Change,
-	pub added: usize,
-	pub removed: usize,
-	/// This file's lines within `Diff::lines`.
-	pub lines: Range<usize>,
-	/// The longest line in `lines`, which sets the scrollable width.
-	pub widest: usize,
-}
-
-/// How a diff line is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Line {
-	/// `diff --git`, which starts a file.
-	File,
-	/// Metadata between a file header and its first hunk.
-	Header,
-	Hunk,
-	Added,
-	Removed,
-	Context,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffLine {
 	pub kind: Line,
@@ -171,51 +129,16 @@ impl Diff {
 	/// Parsing, numbering, and within-line emphasis all happen here, on the
 	/// repository worker, so rendering only paints prepared lines.
 	pub fn parse(text: &str) -> Self {
-		let mut lines: Vec<DiffLine> = Vec::new();
-		let mut files: Vec<FileDiff> = Vec::new();
-		let mut in_hunk = false;
+		let diff::Diff {
+			lines: parsed,
+			files,
+		} = diff::Diff::parse(text);
+		let mut lines = Vec::with_capacity(parsed.len());
 		let (mut old, mut new) = (0, 0);
 		let mut largest = 0;
-		for (index, raw) in text.lines().enumerate() {
-			let kind = if let Some(header) = raw.strip_prefix("diff --git ") {
-				in_hunk = false;
-				files.push(FileDiff {
-					path: header
-						.split_once(" b/")
-						.map_or(header, |(_, path)| path)
-						.to_owned(),
-					change: Change::Modified,
-					added: 0,
-					removed: 0,
-					lines: index..index,
-					widest: index,
-				});
-				Line::File
-			} else if raw.starts_with("@@") {
-				in_hunk = true;
-				(old, new) = hunk_start(raw).unwrap_or((0, 0));
-				Line::Hunk
-			} else if !in_hunk {
-				Line::Header
-			} else if raw.starts_with('+') {
-				Line::Added
-			} else if raw.starts_with('-') {
-				Line::Removed
-			} else {
-				Line::Context
-			};
-			if let Some(file) = files.last_mut() {
-				file.lines.end = index + 1;
-				match kind {
-					Line::Added => file.added += 1,
-					Line::Removed => file.removed += 1,
-					Line::Header if raw.starts_with("new file mode") => file.change = Change::Added,
-					Line::Header if raw.starts_with("deleted file mode") => {
-						file.change = Change::Deleted
-					}
-					Line::Header if raw.starts_with("rename from") => file.change = Change::Renamed,
-					_ => {}
-				}
+		for (kind, raw) in parsed {
+			if kind == Line::Hunk {
+				(old, new) = hunk_start(&raw).unwrap_or((0, 0));
 			}
 			// "\ No newline at end of file" belongs to neither side.
 			let numbered = !raw.starts_with('\\');
@@ -232,23 +155,18 @@ impl Diff {
 				.max(line_new.unwrap_or(0));
 			lines.push(DiffLine {
 				kind,
-				text: raw.replace('\t', "    ").into(),
+				text: raw.into(),
 				old: line_old,
 				new: line_new,
 				emphasis: Vec::new(),
 			});
 		}
 		emphasize(&mut lines);
-		let widest_in = |range: Range<usize>| {
-			let start = range.start;
-			range
-				.max_by_key(|index| lines[*index].text.len())
-				.unwrap_or(start)
-		};
-		for file in &mut files {
-			file.widest = widest_in(file.lines.clone());
-		}
-		let widest = widest_in(0..lines.len());
+		let widest = lines
+			.iter()
+			.enumerate()
+			.max_by_key(|(_, line)| line.text.len())
+			.map_or(0, |(index, _)| index);
 		Self {
 			lines,
 			files,
@@ -559,55 +477,7 @@ impl NixboxApp {
 mod tests {
 	use nixbox_core::vcs::Backend;
 
-	use super::{Change, Diff, Line, follows_suggestion, nearest_backend};
-
-	#[test]
-	fn diffs_split_into_files_with_counts_and_kinds() {
-		let diff = Diff::parse(
-			"diff --git a/home.nix b/home.nix\n\
-			 index 1..2 100644\n\
-			 --- a/home.nix\n\
-			 +++ b/home.nix\n\
-			 @@ -1,2 +1,2 @@\n\
-			 -  old\n\
-			 +  new\n\
-			 +\tadded with a much longer line\n\
-			 diff --git a/nixbox/packages.nix b/nixbox/packages.nix\n\
-			 new file mode 100644\n\
-			 --- /dev/null\n\
-			 +++ b/nixbox/packages.nix\n\
-			 @@ -0,0 +1 @@\n\
-			 +[ ]\n",
-		);
-		assert_eq!(diff.files.len(), 2);
-		let home = &diff.files[0];
-		assert_eq!(home.path, "home.nix");
-		assert_eq!(home.change, Change::Modified);
-		assert_eq!((home.added, home.removed), (2, 1));
-		assert_eq!(home.lines, 0..8);
-		assert_eq!(home.widest, 7);
-		assert_eq!(diff.lines[7].text, "+    added with a much longer line");
-		let kinds: Vec<Line> = diff.lines.iter().map(|line| line.kind).collect();
-		assert_eq!(
-			kinds[..8],
-			[
-				Line::File,
-				Line::Header,
-				Line::Header,
-				Line::Header,
-				Line::Hunk,
-				Line::Removed,
-				Line::Added,
-				Line::Added,
-			]
-		);
-		let packages = &diff.files[1];
-		assert_eq!(packages.path, "nixbox/packages.nix");
-		assert_eq!(packages.change, Change::Added);
-		assert_eq!((packages.added, packages.removed), (1, 0));
-		assert_eq!(packages.lines, 8..14);
-		assert!(Diff::parse("").files.is_empty());
-	}
+	use super::{Diff, follows_suggestion, nearest_backend};
 
 	#[test]
 	fn hunks_number_lines_and_emphasize_changed_words_like_delta() {
