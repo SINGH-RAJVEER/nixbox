@@ -308,7 +308,7 @@ impl App {
 			Tab::Nixos,
 			Tab::Vcs,
 		];
-		if self.session.is_building() || !self.session.log.is_empty() {
+		if self.session.is_building() || !self.session.log.is_empty() || self.session.needs_sync() {
 			tabs.push(Tab::Building);
 		}
 		if !self.session.queue.is_empty() {
@@ -635,6 +635,13 @@ mod tests {
 	#[test]
 	fn visible_tabs_include_build_and_queue_only_when_needed() {
 		let mut app = test_app();
+		let identity = app.session.engine.config.identity();
+		app.session
+			.quick
+			.mark_unsynced(&identity, Target::NixosSystem);
+		assert!(app.visible_tabs().contains(&Tab::Building));
+		app.session.quick.unsynced.clear();
+
 		let _cancel = app.session.fake_build(Target::HomeManager, "build");
 		assert_eq!(
 			app.visible_tabs(),
