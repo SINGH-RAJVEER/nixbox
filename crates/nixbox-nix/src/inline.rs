@@ -1,14 +1,10 @@
 //! In-place edits of the user's own main file, such as `home.nix` or
 //! `configuration.nix`.
 //!
-//! Nothing here renders a whole file. Every write reads the file as it is on
-//! disk, finds the list or binding it needs, and adds or removes single lines
-//! or single tokens. Everything nixbox does not recognise, including the
-//! user's own entries, comments and formatting, is left as written.
-//!
-//! The scanner is a tokenizer, not a Nix parser: it skips comments and
-//! strings and matches brackets, which is enough to find a list binding such
-//! as `home.packages = [ ... ];` and the outer attribute set of a module.
+//! List edits splice lines or tokens. Conventional writes also regroup
+//! literal option paths across the module body before saving.
+
+pub(crate) mod conventional;
 
 use std::path::Path;
 
@@ -91,8 +87,8 @@ impl Doc {
 		Ok(Self::parse(&raw))
 	}
 
-	pub(crate) fn write(&self, path: &std::path::Path) -> Result<()> {
-		std::fs::write(path, self.render()).with_context(|| format!("writing {}", path.display()))
+	pub(crate) fn nested(&self) -> String {
+		conventional::render(self, None).unwrap_or_else(|_| self.render())
 	}
 
 	/// The indentation step the file uses: its first indented line's
@@ -300,75 +296,40 @@ impl Doc {
 			return Ok(None);
 		};
 		let value = binding.children().last().context("missing binding value")?;
-		let literal = value.kind() == Kind::NODE_LIST
-			|| (value.kind() == Kind::NODE_WITH
-				&& value
-					.children()
-					.next()
-					.is_some_and(|namespace| namespace.to_string() == "pkgs")
-				&& value
-					.children()
-					.last()
-					.is_some_and(|list| list.kind() == Kind::NODE_LIST));
-		ensure!(literal, "{attr} is not written as a plain list");
-		let eq = binding
-			.children_with_tokens()
-			.filter_map(|item| item.into_token())
-			.find(|token| token.text() == "=")
-			.context("missing assignment")?;
-		let source = self.render();
-		let before = &source[..usize::from(eq.text_range().end())];
-		let attr_line = before.bytes().filter(|byte| *byte == b'\n').count();
-		let after_eq = before.rsplit('\n').next().unwrap_or_default().len();
-		let chars = self.code_chars();
-		let mut index = chars
-			.iter()
-			.position(|(pos, _)| *pos >= (attr_line, after_eq))
-			.with_context(|| format!("`{attr}` has no value"))?;
-		let skip = |mut index: usize| {
-			while index < chars.len() && chars[index].1.is_whitespace() {
-				index += 1;
-			}
-			index
+		let with_pkgs = value.kind() == Kind::NODE_WITH
+			&& value
+				.children()
+				.next()
+				.is_some_and(|namespace| namespace.to_string() == "pkgs");
+		let ordered = attr == "home.packages"
+			&& value.kind() == Kind::NODE_APPLY
+			&& value
+				.children()
+				.next()
+				.is_some_and(|function| function.to_string() == "lib.mkBefore");
+		let list = if with_pkgs || ordered {
+			value.children().last().context("missing list")?
+		} else {
+			value
 		};
-		index = skip(index);
-		let mut with_pkgs = false;
-		if word_at(&chars, index) == Some("with") {
-			let rest: String = chars[index..].iter().take(32).map(|(_, ch)| *ch).collect();
-			let compact: String = rest.split_whitespace().collect::<Vec<_>>().join(" ");
-			if compact.starts_with("with pkgs;") {
-				with_pkgs = true;
-				while index < chars.len() && chars[index].1 != ';' {
-					index += 1;
-				}
-				index = skip(index + 1);
-			}
-		}
-		if chars.get(index).map(|(_, ch)| *ch) != Some('[') {
-			bail!(
-				"`{attr}` is not written as a plain list (`{attr} = [ ... ];`), so nixbox cannot edit it"
-			);
-		}
-		let open = chars[index].0;
-		let mut depth = 0i32;
-		for (pos, ch) in &chars[index..] {
-			match ch {
-				'[' => depth += 1,
-				']' => {
-					depth -= 1;
-					if depth == 0 {
-						return Ok(Some(List {
-							attr_line,
-							open,
-							close: *pos,
-							with_pkgs,
-						}));
-					}
-				}
-				_ => {}
-			}
-		}
-		bail!("`{attr}` is an unterminated list")
+		ensure!(
+			list.kind() == Kind::NODE_LIST,
+			"{attr} is not written as a plain list"
+		);
+		let source = self.render();
+		let position = |offset: usize| {
+			let prefix = &source[..offset];
+			(
+				prefix.bytes().filter(|byte| *byte == b'\n').count(),
+				prefix.rsplit('\n').next().unwrap_or_default().len(),
+			)
+		};
+		Ok(Some(List {
+			attr_line: position(usize::from(binding.text_range().start())).0,
+			open: position(usize::from(list.text_range().start())),
+			close: position(usize::from(list.text_range().end()) - 1),
+			with_pkgs,
+		}))
 	}
 
 	/// The items at the top level of `list`. Items inside nested
@@ -559,8 +520,14 @@ impl Doc {
 		let last = &self.lines[list.close.0];
 		let lead = code(first).trim_start();
 		let tail = code(last)[list.close.1 + 1..].trim();
+		// After nesting, `nixbox.packages` can be written as `packages`
+		// inside `nixbox`. Check the actual local path before dropping lines.
+		let local = self
+			.find_attr(attr)
+			.and_then(|binding| binding.children().next())
+			.context("missing list path")?;
 		anyhow::ensure!(
-			lead.starts_with(attr) && tail == ";",
+			lead.starts_with(&local.to_string()) && tail == ";",
 			"`{attr}` shares its lines with other code; remove it by hand"
 		);
 		self.lines.drain(list.attr_line..=list.close.0);
@@ -1067,7 +1034,7 @@ pub fn write_profile_mode(
 			let before = std::fs::read_to_string(system)?;
 			let mut system_doc = Doc::parse(&before);
 			set_integration(&mut system_doc)?;
-			let after = system_doc.render();
+			let after = system_doc.nested();
 			if after != before {
 				changes.push(FileChange {
 					path: system.to_path_buf(),
@@ -1077,7 +1044,7 @@ pub fn write_profile_mode(
 			}
 		}
 	}
-	let after = doc.render();
+	let after = doc.nested();
 	if after != before {
 		changes.push(FileChange {
 			path: path.to_path_buf(),
@@ -1173,7 +1140,8 @@ fn save(doc: &Doc, original: &Doc, path: &Path) -> Result<()> {
 			"{} changed while nixbox was editing it",
 			path.display()
 		);
-		doc.write(path)?;
+		std::fs::write(path, doc.nested())
+			.with_context(|| format!("writing {}", path.display()))?;
 	}
 	Ok(())
 }
@@ -1458,13 +1426,11 @@ fn setting_lines(doc: &Doc) -> Vec<(OptionPath, SettingValue, usize)> {
 		.collect()
 }
 
-/// Brings the module's top-level option lines to `desired`: changed values
-/// are rewritten in place, dropped ones lose their line, and new ones join
-/// the end of the module.
+/// Conventional modules accept both dotted and nested literal settings.
 pub(crate) fn write_settings(path: &Path, desired: &SettingsManifest) -> Result<()> {
 	let original = read_main(path)?;
-	let mut doc = original.clone();
-	edit_settings(&mut doc, desired)?;
+	validate_module(&original)?;
+	let doc = Doc::parse(&conventional::render(&original, Some(desired))?);
 	save(&doc, &original, path)
 }
 
@@ -1688,7 +1654,7 @@ mod tests {
 	impl TempFile {
 		fn new(label: &str, content: &str) -> Self {
 			let path = std::env::temp_dir()
-				.join(format!("nixbox-inline-{label}-{}.nix", std::process::id()));
+				.join(format!("inline-nixbox-{label}-{}.nix", std::process::id()));
 			std::fs::write(&path, content).unwrap();
 			Self(path)
 		}
@@ -1714,7 +1680,9 @@ mod tests {
 		write_packages(&file.0, true, &manifest, &NixFormat::default()).unwrap();
 		let profile = file.read();
 		assert!(
-			profile.contains("  home.packages = with pkgs; [\n  ];"),
+			profile.contains(
+				"  home = {\n    username = \"me\";\n\n    # Tools\n    packages = with pkgs; [\n    ];"
+			),
 			"{profile}"
 		);
 		assert!(
@@ -1732,10 +1700,24 @@ mod tests {
 		let back = file.read();
 		assert!(!back.contains("nixbox.packages"), "{back}");
 		assert!(
-			back.contains("    pkgs.ripgrep # search\n    pkgs.fd\n    pkgs.bat\n  ];"),
+			back.contains("      pkgs.ripgrep # search\n      pkgs.fd\n      pkgs.bat\n    ];"),
 			"{back}"
 		);
 		assert!(back.contains("programs.git.enable = true;"));
+	}
+
+	#[test]
+	fn switching_out_of_a_grouped_profile_collapses_the_remaining_option() {
+		let file = TempFile::new(
+			"grouped-profile",
+			"{ pkgs, ... }: {\n  nixbox = {\n    packages = [ pkgs.fd ];\n    other = true;\n  };\n}\n",
+		);
+		let mut manifest = load_packages(&Doc::read(&file.0).unwrap(), true);
+		manifest.mode = PackageMode::Configuration;
+		write_packages(&file.0, true, &manifest, &NixFormat::default()).unwrap();
+		let output = file.read();
+		assert!(output.contains("nixbox.other = true;"), "{output}");
+		assert!(output.contains("home.packages = [\n    pkgs.fd\n  ];"));
 	}
 
 	#[test]
@@ -1779,7 +1761,7 @@ mod tests {
 	#[test]
 	fn settings_are_rewritten_on_their_own_lines() {
 		let file = TempFile::new("settings", HOME);
-		let mut settings = load_settings(&Doc::read(&file.0).unwrap());
+		let mut settings = conventional::load(&file.read());
 		let enable = vec!["programs".to_string(), "git".into(), "enable".into()];
 		let username = vec!["home".to_string(), "username".into()];
 		assert_eq!(settings.values[&enable], SettingValue::Bool(true));
@@ -1794,15 +1776,96 @@ mod tests {
 		assert!(!written.contains("home.username"));
 		assert!(
 			written.contains(
-				"  programs.git.enable = false;\n  programs.git.ignores = [ \".direnv\" ];\n}\n"
+				"  programs.git = {\n    enable = false;\n    ignores = [ \".direnv\" ];\n  };\n}\n"
 			),
 			"{written}"
 		);
-		assert_eq!(load_settings(&Doc::read(&file.0).unwrap()), settings);
+		assert_eq!(conventional::load(&file.read()), settings);
 	}
 
 	#[test]
-	fn hand_written_nested_package_lists_stay_in_place() {
+	fn package_writes_group_the_whole_body_and_settings_collapse_it_again() {
+		let file = TempFile::new(
+			"branches",
+			r#"{ pkgs, ... }:
+let untouched = { a.b = 1; a.c = 2; }; in {
+  # Git
+  programs.git.enable = true; # keep
+  home.packages = [ pkgs.fd ];
+  programs.zsh.enable = true;
+  programs.git.settings."a.b".color = "red";
+  programs.git.settings."a.b".alias = ''
+    exact ${pkgs.fd}
+  '';
+}"#,
+		);
+		let mut packages = load_packages(&Doc::read(&file.0).unwrap(), true);
+		packages.add("bat");
+		write_packages(&file.0, true, &packages, &NixFormat::default()).unwrap();
+		let grouped = file.read();
+		assert!(grouped.contains("let untouched = { a.b = 1; a.c = 2; }; in {"));
+		assert!(
+			grouped.contains("programs = {\n    git = {\n      # Git\n      enable = true; # keep"),
+			"{grouped}"
+		);
+		assert!(grouped.contains("settings.\"a.b\" = {\n        color = \"red\";"));
+		assert!(grouped.contains("alias = ''\n    exact ${pkgs.fd}\n  '';"));
+		assert!(grouped.contains("    zsh.enable = true;"));
+		assert_eq!(Doc::parse(&grouped).nested(), grouped);
+
+		let settings = crate::settings::SettingsFile::new(&file.0);
+		let mut desired = settings.load().unwrap();
+		assert!(desired.apply(&["programs".into(), "zsh".into(), "enable".into()], None));
+		assert!(desired.apply(
+			&[
+				"programs".into(),
+				"git".into(),
+				"settings".into(),
+				"a.b".into(),
+				"color".into()
+			],
+			None
+		));
+		desired.apply(
+			&["programs".into(), "git".into(), "enable".into()],
+			Some(&SettingValue::Bool(false)),
+		);
+		settings.write(&desired).unwrap();
+		let collapsed = file.read();
+		assert!(collapsed.contains("programs.git = {\n    # Git\n    enable = false; # keep"));
+		assert!(collapsed.contains("settings.\"a.b\".alias = ''"));
+		assert!(!collapsed.contains("zsh"));
+		assert_eq!(settings.load().unwrap(), desired);
+	}
+
+	#[test]
+	fn nesting_leaves_opaque_expressions_and_unsafe_modules_alone() {
+		let source = r#"{
+  a.b = 1;
+  a.c = 2;
+  x = rec { f.one = 1; f.two = f.one; };
+  y = { inherit pkgs; f.one = 1; f.two = 2; };
+  z = lib.mkIf cond { f.one = 1; f.two = 2; };
+  dyn.${name}.one = true;
+  imports = [ { f.one = 1; f.two = 2; } ];
+}"#;
+		let nested = Doc::parse(source).nested();
+		assert!(nested.contains("a = {\n    b = 1;\n    c = 2;"));
+		for line in source.lines().skip(3) {
+			assert!(nested.contains(line), "{line}: {nested}");
+		}
+		for unsafe_source in [
+			"rec { a.b = 1; a.c = 2; }",
+			"{ config.a = 1; config.b = 2; }",
+			"{ a.b = 1; a.b = 2; }",
+			"{ a.b = 1; a.c = ; }",
+		] {
+			assert_eq!(Doc::parse(unsafe_source).nested(), unsafe_source);
+		}
+	}
+
+	#[test]
+	fn a_single_nested_package_list_becomes_a_dotted_path() {
 		let file = TempFile::new(
 			"nested-list",
 			"{ pkgs, ... }: { home = { packages = [ pkgs.fd ]; }; }",
@@ -1813,7 +1876,7 @@ mod tests {
 		write_packages(&file.0, true, &manifest, &NixFormat::default()).unwrap();
 		assert_eq!(
 			file.read(),
-			"{ pkgs, ... }: { home = { packages = [ pkgs.fd pkgs.ripgrep ]; }; }"
+			"{ pkgs, ... }: {\n  home.packages = [ pkgs.fd pkgs.ripgrep ];\n}"
 		);
 	}
 

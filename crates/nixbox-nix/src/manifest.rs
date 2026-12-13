@@ -10,7 +10,7 @@ use crate::wiring::attr_name;
 
 mod migration;
 pub(crate) use migration::{atomic_write, merge_generated_flakes};
-pub use migration::{fold_inline_scope, migrate_flake_file, retire_modules};
+pub use migration::{check_legacy_imports, fold_inline_scope, migrate_flake_file, retire_modules};
 
 /// Creates a minimal `home.nix` in `dir` if one doesn't already exist, with
 /// an empty `home.packages` list for nixbox to add to.

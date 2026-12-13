@@ -149,7 +149,7 @@ impl Engine {
 			);
 		}
 		if !config.config_migration && crate::configurations::selected_layout(&config)?.is_none() {
-			crate::legacy::fold_generated_modules(&config)?;
+			crate::config_migration::upgrade_on_startup(&config)?;
 		}
 		let home_manifest = load_manifest(&config, Target::HomeManager)?;
 		let nixos_manifest = load_manifest(&config, Target::NixosSystem)?;
@@ -809,7 +809,7 @@ mod tests {
 	use nixbox_nix::{Manifest, scan::ScanTarget};
 
 	#[test]
-	fn startup_folds_every_legacy_module_into_the_main_files() {
+	fn fold_adopts_every_legacy_module_into_the_main_files() {
 		let dir = crate::tests::temp_dir("startup-merge-flakes");
 		let config = dir.config();
 		for scope in [Target::HomeManager, Target::NixosSystem] {
@@ -862,6 +862,15 @@ mod tests {
 			)
 			.unwrap();
 		}
+		for target in [Target::HomeManager, Target::NixosSystem] {
+			crate::legacy::fold_scope(
+				&config.config_root(),
+				&config.main_file_for(Target::HomeManager),
+				&config.main_file_for(Target::NixosSystem),
+				target,
+			)
+			.unwrap();
+		}
 		let engine = Engine::with_config(config.clone()).unwrap();
 		assert_eq!(engine.managed_packages().len(), 2);
 		assert_eq!(engine.flakes.len(), 2);
@@ -877,9 +886,20 @@ mod tests {
 			let import = format!("./{}", overrides.file_name().unwrap().to_str().unwrap());
 			assert!(source.contains(&import), "{source}");
 			assert!(!source.replace(&import, "").contains("nixbox-"), "{source}");
-			assert!(source.starts_with("{ inputs, pkgs, ... }:\n"), "{source}");
+			if scope == Target::HomeManager {
+				assert!(
+					source.starts_with("{ lib, inputs, pkgs, ... }:\n"),
+					"{source}"
+				);
+				assert!(source.contains("home.packages = lib.mkBefore ["));
+			} else {
+				assert!(source.starts_with("{ inputs, pkgs, ... }:\n"), "{source}");
+			}
 			assert!(source.contains("\t\tpkgs.fd\n"), "{source}");
 			assert!(source.contains("# github:owner/tools"), "{source}");
+			assert!(
+				source.find("inputs.tools.packages").unwrap() < source.find("pkgs.fd").unwrap()
+			);
 			assert!(
 				source.contains("\tprograms.git.enable = true;\n"),
 				"{source}"
@@ -891,7 +911,7 @@ mod tests {
 	}
 
 	#[test]
-	fn startup_folds_a_profile_mode_module_into_nixbox_packages() {
+	fn fold_adopts_a_profile_mode_module_into_nixbox_packages() {
 		let dir = crate::tests::temp_dir("startup-fold-profile");
 		let config = dir.config();
 		crate::tests::main_files(&config);
@@ -904,6 +924,13 @@ mod tests {
 		std::fs::write(
 			config.main_file_for(scope),
 			"{ pkgs, ... }:\n{\n\timports = [ ./nixbox-home-packages.nix ];\n}\n",
+		)
+		.unwrap();
+		crate::legacy::fold_scope(
+			&config.config_root(),
+			&config.main_file_for(Target::HomeManager),
+			&config.main_file_for(Target::NixosSystem),
+			scope,
 		)
 		.unwrap();
 		let engine = Engine::with_config(config.clone()).unwrap();

@@ -132,9 +132,7 @@ impl SettingsFile {
 		let raw = fs::read_to_string(&self.path)
 			.with_context(|| format!("reading {}", self.path.display()))?;
 		if !crate::inline::is_generated(&self.path) {
-			return Ok(crate::inline::load_settings(&crate::inline::Doc::parse(
-				&raw,
-			)));
+			return Ok(crate::inline::conventional::load(&raw));
 		}
 		Ok(parse(&raw))
 	}
@@ -167,10 +165,8 @@ impl SettingsFile {
 }
 
 /// When nixbox writes options into the user's own file, every definition in
-/// that file counts as nixbox's. Only the lines nixbox can rewrite in place
-/// really are: an option the file sets any other way, such as inside a
-/// nested `programs.git = { ... };`, is locked like one set in any other
-/// file, since a second definition would not evaluate.
+/// that file counts as nixbox's. Lock definitions the editor cannot read
+/// back, since a second definition would not evaluate.
 impl SettingsFile {
 	pub(crate) fn lock_unrecognised<'a>(
 		&self,
@@ -233,7 +229,7 @@ pub(crate) fn parse_line(line: &str) -> Option<(OptionPath, SettingValue)> {
 	Some((path, parse_value(rest)?))
 }
 
-fn parse_path(mut input: &str) -> Option<(OptionPath, &str)> {
+pub(crate) fn parse_path(mut input: &str) -> Option<(OptionPath, &str)> {
 	let mut path = Vec::new();
 	loop {
 		let (segment, rest) = if input.starts_with('"') {
@@ -255,7 +251,7 @@ fn parse_path(mut input: &str) -> Option<(OptionPath, &str)> {
 	}
 }
 
-fn parse_value(input: &str) -> Option<SettingValue> {
+pub(crate) fn parse_value(input: &str) -> Option<SettingValue> {
 	match input {
 		"null" => return Some(SettingValue::Null),
 		"true" => return Some(SettingValue::Bool(true)),

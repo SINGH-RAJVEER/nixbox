@@ -56,7 +56,7 @@ with subtest("doctor passes on a well-formed testbed"):
 
 with subtest("the hand-declared package is managed in place"):
 	assert declares("hello"), main_config()
-	assert "nixbox-" not in main_config(), main_config()
+	assert "nixbox-" not in declared_in_main_config(), main_config()
 	machine.fail("test -e /home/tester/.config/nixos/nixbox-system-packages.nix")
 
 with subtest("list reports the main file's packages, as text and as json"):
@@ -80,6 +80,7 @@ with subtest("removing something nixbox does not manage is an error"):
 	nixbox_fails("remove nosuchpackage --no-rebuild --yes")
 
 with subtest("a hand edit to the main file is kept by the next change"):
+	nixbox("config set channel flake:nixpkgs")
 	machine.succeed(
 		"sed -i 's/^\\(\\s*\\)environment.systemPackages = with pkgs; \\[$/&\\n\\1\\tjq # added by hand/' "
 		+ "/home/tester/.config/nixos/configuration.nix"
@@ -97,7 +98,7 @@ with subtest("settings round-trip through the config command"):
 	nixbox_fails("config set theme nosuchtheme")
 
 with subtest("completions are generated for a real shell"):
-	assert "_nb()" in nixbox("completions bash")
+	assert "_nixbox__cli()" in nixbox("completions bash")
 
 with subtest("search resolves against the nixpkgs pinned into the registry"):
 	nixbox("config set channel flake:nixpkgs")
@@ -259,6 +260,13 @@ def tui(keys: str) -> None:
 	machine.succeed(f"su -l tester -c 'tmux send-keys -t nb {keys}'")
 
 
+def stop_tui() -> None:
+	# The file becomes visible before the journal write completes. Killing
+	# tmux in that window strands the lock and blocks the next CLI command.
+	machine.wait_until_succeeds("! compgen -G '/home/tester/.config/nixbox/vcs-journal/*.lock'", timeout=60)
+	machine.succeed("su -l tester -c 'tmux kill-session -t nb'")
+
+
 def screen() -> str:
 	return machine.succeed("su -l tester -c 'tmux capture-pane -p -t nb'")
 
@@ -282,7 +290,7 @@ with subtest("a queued flake package is wired in as a person would write it"):
 	assert flake.count("specialArgs") == 1, flake
 	line = f"inputs.helium-browser.packages.${{pkgs.stdenv.hostPlatform.system}}.default # github:{REPO}"
 	assert line in managed_flakes(), managed_flakes()
-	assert "nixbox-" not in main_config(), main_config()
+	assert "nixbox-" not in declared_in_main_config(), main_config()
 
 with subtest("flake list reports the managed package, as text and as json"):
 	listed = nixbox("flake list")
@@ -305,8 +313,8 @@ with subtest("a package configuration.nix already declares is not added twice"):
 		config.replace(opener, opener + "\n\t\t" + HAND_WRITTEN, 1).rstrip("\n"),
 	)
 	apply_queued(install("cli"))
-	assert ".cli" not in managed_flakes(), managed_flakes()
-	assert HAND_WRITTEN in main_config(), main_config()
+	assert main_config().count(HAND_WRITTEN) == 1, main_config()
+	assert ".cli # github:" not in managed_flakes(), managed_flakes()
 
 with subtest("the Installed tab lists flake packages from both places"):
 	nixbox("config set input-mode vim")
@@ -341,7 +349,7 @@ with subtest("Del in the Installed tab removes a hand-written flake package"):
 	# The flake still provides two managed packages, so its input stays.
 	assert f"github:{REPO}" in read("flake.nix"), read("flake.nix")
 	# The TUI goes on to rebuild, which cannot fetch the input offline.
-	machine.succeed("su -l tester -c 'tmux kill-session -t nb'")
+	stop_tui()
 	nixbox("config set input-mode normal")
 
 with subtest("removing one package keeps the input while another uses it"):
@@ -408,7 +416,7 @@ with subtest("Enter on an Installed package opens its options"):
 	assert "lfs.enable" in shown, shown
 	assert "<git-" in shown, shown
 
-with subtest("a staged option is applied into the settings module"):
+with subtest("a staged option is applied to the main file"):
 	tui("/")
 	machine.succeed("su -l tester -c \"tmux send-keys -t nb -l 'lfs.enable'\"")
 	tui("Escape")
@@ -418,13 +426,16 @@ with subtest("a staged option is applied into the settings module"):
 	machine.wait_until_succeeds(
 		f"grep -qF 'programs.git.lfs.enable = true;' {CONFIG}/{SETTINGS}", timeout=60
 	)
-	assert "nixbox-" not in main_config(), main_config()
+	assert "nixbox-" not in declared_in_main_config(), main_config()
 	assert evaluated("programs.git.lfs.enable") == "true"
 
-with subtest("after the rebuild the panel shows the value as nixbox's"):
-	# The rebuild fails offline; when it ends the open panel reads its
-	# options again, now from a configuration that includes the new file.
-	screen_has("change(s) failed", timeout=600)
+with subtest("the refreshed panel shows the saved option as nixbox's"):
+	# A failed rebuild pauses queued edits for recovery. Wait for the active
+	# build label to disappear before submitting the unset as a fresh edit.
+	machine.wait_until_succeeds(
+		"su -l tester -c 'tmux capture-pane -p -t nb' | grep -F 'Build output' | grep -v 'Build output  ·'",
+		timeout=180,
+	)
 	# Wrap from Building through Search and Flakes to Installed. Entering VCS
 	# starts repository detection, which consumes navigation keys while busy.
 	tui("Tab Tab Tab")
@@ -436,7 +447,7 @@ with subtest("unsetting removes the line again"):
 	tui("w")
 	machine.wait_until_succeeds(f"! grep -qF 'lfs' {CONFIG}/{SETTINGS}", timeout=600)
 	assert evaluated("programs.git.lfs.enable") == "false"
-	machine.succeed("su -l tester -c 'tmux kill-session -t nb'")
+	stop_tui()
 	nixbox("config set input-mode normal")
 	nixbox("remove git --no-rebuild --yes")
 
@@ -456,7 +467,7 @@ with subtest("profile setup and teardown move the main file's packages"):
 	assert "/nix/var/nix/profiles/nixbox" in evaluated("environment.profiles")
 	nixbox("profile teardown --no-rebuild --yes")
 	assert "nixbox.packages" not in main_config(), main_config()
-	assert "nixbox-" not in main_config(), main_config()
+	assert "nixbox-" not in declared_in_main_config(), main_config()
 	machine.fail("test -e /home/tester/.config/nixos/nixbox-system-profile.nix")
 	assert declares("hello"), main_config()
 	nixbox("remove hello --no-rebuild --yes")

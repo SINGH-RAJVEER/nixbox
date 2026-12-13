@@ -4,7 +4,7 @@
 
 Your main files are NixBox's working area. In a conventional configuration, Home Manager packages, flake outputs and package options go into the Home Manager main file (`home.nix` by default), and NixOS ones into the NixOS main file (`configuration.nix`). There is no separate package or settings module to keep in sync, and you can edit everything NixBox writes. The one exception is the generated [overrides module](#package-overrides), which holds package pins and priorities set by rebuild recovery.
 
-NixBox never renders these files. Before every operation it reads the file from disk, finds the list or line it needs, and adds or removes single lines or single list items. Your own entries, comments, ordering and formatting stay as you wrote them, and anything you add, remove or reorder by hand is picked up by the next operation.
+NixBox reads the main file from disk before each edit. When it saves package or option changes or folds in legacy modules, it groups related options across the whole conventional module, including options you wrote by hand. A group appears where its first member appeared. Comments and value expressions travel with their bindings, so the order and indentation can change.
 
 NixBox also edits `flake.nix` during flake installation. It does not create backups and does not roll changes back after a failed rebuild. Commit the configuration repository before a large migration or flake installation.
 
@@ -29,13 +29,15 @@ In configuration mode, the default, Home Manager packages are the items of `home
 ```nix
 { pkgs, ... }:
 {
-	home.username = "me";
+	home = {
+		username = "me";
 
-	# Command-line tools
-	home.packages = with pkgs; [
-		ripgrep # search
-		fd
-	];
+		# Command-line tools
+		packages = with pkgs; [
+			ripgrep # search
+			fd
+		];
+	};
 }
 ```
 
@@ -186,26 +188,32 @@ Earlier releases kept packages, flake outputs and options in generated modules a
 
 The fold adds every package, flake output and option the module held to the main file, keeping what the main file already declares. A module in profile mode moves its packages to `nixbox.packages` and gets the inline profile wiring. Legacy profile and Home Manager integration files are folded in the same operation when present. NixBox then removes literal imports of the old modules from the Nix files under the configuration root and both main files, including `modules = [ ... ]` lists in `flake.nix`, and deletes the modules. Repeated startup finds nothing left to fold.
 
-Before writing, NixBox checks the old modules contain only code it generated and that their imports can be removed. Unexpected hand edits, incomplete markers, conflicting input names, string or computed imports, and imports through symlinked Nix files stop the upgrade with an error, and a missing main file stops it too. When a step fails, the main file and every import already edited are restored and the old modules stay in place. References outside the configured root and main files must be removed by hand.
+Before writing, NixBox checks the old modules contain only code it generated and that their imports can be removed. Unexpected hand edits, incomplete markers, conflicting input names, string or computed imports, and imports through symlinked Nix files stop the upgrade with an error, and a missing main file stops it too. When a step fails, the main file and every import already edited are restored and the old modules stay in place. NixBox follows literal imports into sibling files and directory modules. If an external file still references a generated module, the error identifies the file. Move that import into a module under the root and retry. NixBox cannot safely rewrite files outside the copy it evaluates.
 
-`just vm-test` boots a guest and exercises the flake-module upgrade with the packaged CLI, real Home Manager and NixOS modules, and a local flake fixture.
+On the first startup with legacy files, NixBox evaluates the original and proposed trees for each affected target. A change to the build derivation, package set or a compared option stops the entire upgrade. If Nix cannot evaluate the configuration, for example because an input is unavailable, the files stay in place and startup retries next time. To inspect the plan instead, enable [configuration migration](#configuration-migration). The current `nixbox-*-overrides.nix` modules keep their pins, priorities and imports.
+
+When a migration creates `home.packages`, it uses `lib.mkBefore` to keep imported packages ahead of Home Manager's defaults. The list stays editable. If the evaluated order still changes, NixBox refuses the migration.
+
+`just vm-test` runs the upgrade and CLI guests. The upgrade guest uses the packaged CLI, real Home Manager and NixOS modules, and a local flake fixture.
 
 ## Options in the main file
 
-Package options set from the [options panel](PACKAGE_OPTIONS.md) are lines at the top level of the main file's outer attribute set:
+NixBox uses a dotted path until two options branch, then starts a set. It repeats this rule inside each group:
 
 ```nix
 { pkgs, ... }:
 {
 	home.packages = [ pkgs.git ];
-	programs.git.ignores = [ ".direnv" "*.swp" ];
-	programs.git.signing.format = "ssh";
+	programs.git = {
+		ignores = [ ".direnv" "*.swp" ];
+		signing.format = "ssh";
+	};
 }
 ```
 
-Each option is one `path = value;` line. Path segments that are not plain Nix identifiers are quoted. Values are limited to `null`, booleans, integers, floats, strings, and lists of strings. Strings escape `\`, `"`, newlines, tabs, and `${`, so a value can never become an interpolation. A changed value is rewritten on its line, keeping its indentation and trailing comment; an unset option loses its line; a new option is added as the last binding.
+Removing `ignores` leaves `programs.git.signing.format = "ssh";`. Removing the last setting removes the empty group. Quoted path segments such as `"a.b"` count as one name. NixBox keeps trailing comments when it changes a value.
 
-NixBox treats every top-level line of that exact shape as an option it can edit, including ones you wrote, such as `home.username = "me";`. An option the main file sets any other way, such as inside `programs.git = { ... };` or across several lines, is locked in the options panel as set in that file, as is one defined in any other file under the configuration root, because a second definition of a non-mergeable value fails evaluation. See [What can be edited](PACKAGE_OPTIONS.md#what-can-be-edited).
+The [options panel](PACKAGE_OPTIONS.md#what-can-be-edited) reads supported literals from both dotted and nested bindings: `null`, booleans, integers, floats, strings and lists of strings. It escapes string interpolation when writing values. NixBox leaves expressions such as `lib.mkIf` intact and skips the contents of recursive sets, sets with `inherit` or dynamic keys, and modules inside lists. Options it cannot read back or that another file defines stay locked.
 
 ## Package overrides
 
