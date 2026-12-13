@@ -1,4 +1,4 @@
-//! `nb list` — the packages nixbox tracks.
+//! `nixbox-cli list` — the packages nixbox tracks.
 
 use std::process::ExitCode;
 

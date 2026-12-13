@@ -36,7 +36,7 @@ use crate::vim::VimInput;
 pub(crate) const CHANNELS: &[&str] = &[DEFAULT_CHANNEL, "nixpkgs-unstable"];
 pub(crate) const INPUT_MODES: &[InputMode] = &[InputMode::Vim, InputMode::Normal];
 pub(crate) const TARGETS: &[Target] = &[Target::HomeManager, Target::NixosSystem];
-/// Indentation presets for the Nix files nixbox manages. `nb config` reaches
+/// Indentation presets for the Nix files nixbox manages. `nixbox-cli config` reaches
 /// every width.
 pub(crate) const NIX_INDENTS: &[(IndentStyle, u8)] = &[
 	(IndentStyle::Tabs, 4),

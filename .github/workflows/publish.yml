@@ -27,6 +27,8 @@ jobs:
     outputs:
       channel: ${{ steps.version.outputs.channel }}
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      display_version: ${{ steps.version.outputs.display_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -38,17 +40,20 @@ jobs:
           set -euo pipefail
           if test "$RELEASE_BRANCH" = dev; then
             channel=nightly
-            # The source date and run number stay fixed across retry attempts.
-            date="$(date -u -d "@$(git show -s --format=%ct)" +%Y%m%d)"
-            version="$(uv run scripts/version.py --nightly --date "$date" --sequence "$GITHUB_RUN_NUMBER")"
+            # The commit time and run number stay fixed across retries.
+            display_version="$(date -u -d "@$(git show -s --format=%ct)" +%Y%m%dT%H%M%SZ)"
+            version="$(uv run scripts/version.py --nightly --stamp "$display_version" --sequence "$GITHUB_RUN_NUMBER")"
+            tag="nightly-$display_version.$GITHUB_RUN_NUMBER"
           else
             channel=stable
             version="$(uv run scripts/version.py --stable)"
+            display_version="$version"
+            tag="v$version"
             # Merging nightly manifests requires an explicit stable promotion.
             git diff --exit-code -- Cargo.toml Cargo.lock 'crates/*/Cargo.toml'
           fi
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "channel=$channel" "version=$version" "tag=$tag" \
+            "display_version=$display_version" >> "$GITHUB_OUTPUT"
 
   test:
     name: Format, lint, and test
@@ -91,33 +96,40 @@ jobs:
         run: cargo nextest run --workspace --exclude nixbox --locked
 
       - name: Check both terminal binaries
+        env:
+          DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
         run: |
           set -euo pipefail
 
           cargo build -p nixbox-tui -p nixbox-cli --locked
 
           test -x target/debug/nixbox
-          test -x target/debug/nb
+          test -x target/debug/nixbox-cli
 
-          target/debug/nixbox --version
-          target/debug/nb --version
+          test "$(target/debug/nixbox --version)" = "nixbox-tui $DISPLAY_VERSION"
+          test "$(target/debug/nixbox-cli --version)" = "nixbox-cli $DISPLAY_VERSION"
 
           help="$(target/debug/nixbox --help)"
           grep -q 'Usage: nixbox' <<<"$help"
-          help="$(target/debug/nb --help)"
-          grep -q 'Usage: nb' <<<"$help"
+          help="$(target/debug/nixbox-cli --help)"
+          grep -q 'Usage: nixbox-cli' <<<"$help"
 
           if target/debug/nixbox search firefox >/dev/null 2>&1; then
             echo "the TUI accepted a CLI subcommand" >&2
             exit 1
           fi
-          bare="$(target/debug/nb)"
-          grep -q 'Usage: nb' <<<"$bare"
+          bare="$(target/debug/nixbox-cli)"
+          grep -q 'Usage: nixbox-cli' <<<"$bare"
 
       - name: Check dependency-free GUI launcher
+        env:
+          RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
         run: |
           set -euo pipefail
           cargo build -p nixbox --locked
+          test "$(target/debug/nixbox-gui --version)" = "nixbox-gui $DISPLAY_VERSION"
           fake_dir="$(mktemp -d)"
           trap 'rm "$fake_dir/nix"; rmdir "$fake_dir"' EXIT
           cat > "$fake_dir/nix" <<'SH'
@@ -125,11 +137,10 @@ jobs:
           printf '<%s>\n' "$@"
           SH
           chmod +x "$fake_dir/nix"
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           output="$(PATH="$fake_dir:$PATH" target/debug/nixbox-gui --target nixos)"
           package=nixbox
-          if [[ "$version" == *-nightly.* ]]; then package=nixbox-nightly; fi
-          expected="$(printf '<run>\n<github:SINGH-RAJVEER/nixbox/v%s#%s>\n<-->\n<--target>\n<nixos>' "$version" "$package")"
+          if [[ "$RELEASE_CHANNEL" == nightly ]]; then package=nixbox-nightly; fi
+          expected="$(printf '<run>\n<github:SINGH-RAJVEER/nixbox/%s#%s>\n<-->\n<--target>\n<nixos>' "$RELEASE_TAG" "$package")"
           test "$output" = "$expected"
 
   gui:
@@ -233,6 +244,7 @@ jobs:
       - name: Build packages and run their separate tests
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
           NIX_SYSTEM: ${{ matrix.system }}
         shell: bash
         run: |
@@ -240,10 +252,15 @@ jobs:
           interfaces=(nixbox-tui nixbox-cli)
           if [[ "$NIX_SYSTEM" == *-linux ]]; then interfaces+=(nixbox); fi
           for interface in "${interfaces[@]}"; do
+            output="$interface"
+            if [[ "$RELEASE_CHANNEL" == nightly ]]; then output="$interface-nightly"; fi
             nix build --accept-flake-config --no-link --print-build-logs \
-              ".#packages.$NIX_SYSTEM.$interface-$RELEASE_CHANNEL" \
-              ".#checks.$NIX_SYSTEM.$interface-$RELEASE_CHANNEL"
+              ".#packages.$NIX_SYSTEM.$output" \
+              ".#checks.$NIX_SYSTEM.$output"
           done
+          output=nixbox-cli
+          if [[ "$RELEASE_CHANNEL" == nightly ]]; then output=nixbox-cli-nightly; fi
+          test "$(nix run --accept-flake-config ".#$output" -- --version)" = "nixbox-cli $DISPLAY_VERSION"
       - name: Explain read-only cache access
         if: github.event_name == 'push' && env.CACHIX_AUTH_TOKEN == ''
         run: echo 'Set the CACHIX_AUTH_TOKEN repository secret to enable binary cache uploads.'
@@ -287,17 +304,17 @@ jobs:
         id: release_ref
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          tag="v${version}"
+          tag="$RELEASE_TAG"
           if test "$RELEASE_CHANNEL" = nightly; then
             # Commit before both initial publication and retries so Cargo
             # always publishes from a clean tree.
             git config user.name github-actions
             git config user.email github-actions@users.noreply.github.com
             git add Cargo.toml Cargo.lock 'crates/*/Cargo.toml'
-            git commit -m "chore: nightly $version"
+            git commit -m "chore: $tag"
           fi
           if remote_commit="$(git ls-remote --exit-code --tags origin "refs/tags/${tag}" | cut -f1)"; then
             git fetch origin "refs/tags/$tag:refs/tags/$tag"
@@ -352,11 +369,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
         run: |
           set -euo pipefail
-          tag="v$RELEASE_VERSION"
+          tag="$RELEASE_TAG"
+          title="NixBox Nightly $DISPLAY_VERSION"
           cat > nightly-notes.md <<EOF
-          Current build: [$tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$tag).
+          Current build: [$DISPLAY_VERSION]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$tag).
+          <!-- nightly-run: $GITHUB_RUN_NUMBER -->
 
           Install the Linux desktop build:
 
@@ -364,18 +385,22 @@ jobs:
           nix profile install github:$GITHUB_REPOSITORY/$tag#nixbox-nightly
           \`\`\`
 
-          Use \`#nixbox-tui-nightly\` for the terminal UI or \`#nixbox-cli-nightly\` for the CLI. Download source for this build from the version link above. GitHub's automatic archives on this page use the fixed \`nightly\` tag.
+          Use \`#nixbox-tui-nightly\` for the terminal UI or \`#nixbox-cli-nightly\` for the CLI. For Cargo installs, use \`cargo install nixbox --version '=$RELEASE_VERSION'\`. Download source for this build from the timestamp link above. GitHub's automatic archives on this page use the fixed \`nightly\` tag.
           EOF
 
           if current_notes="$(gh release view nightly --json body --jq .body)"; then
-            current_build="${current_notes%%$'\n'*}"
-            if [[ "$current_build" =~ ^Current\ build:\ \[v[0-9.]+-nightly\.[0-9]+\.([0-9]+)\] ]] &&
-               (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
+            stamped_run='<!-- nightly-run: ([0-9]+) -->'
+            legacy_run='^Current build: \[v[0-9.]+-nightly\.[0-9]+\.([0-9]+)\]'
+            current_run=0
+            if [[ "$current_notes" =~ $stamped_run || "$current_notes" =~ $legacy_run ]]; then
+              current_run="${BASH_REMATCH[1]}"
+            fi
+            if (( current_run > GITHUB_RUN_NUMBER )); then
               echo 'The Nightly page already lists a newer build.'
               exit 0
             fi
-            gh release edit nightly --title 'NixBox Nightly' --notes-file nightly-notes.md --prerelease --latest=false
+            gh release edit nightly --title "$title" --notes-file nightly-notes.md --prerelease --latest=false
           else
             target="$(git ls-remote --exit-code origin "refs/tags/$tag" | cut -f1)"
-            gh release create nightly --target "$target" --title 'NixBox Nightly' --notes-file nightly-notes.md --prerelease --latest=false
+            gh release create nightly --target "$target" --title "$title" --notes-file nightly-notes.md --prerelease --latest=false
           fi

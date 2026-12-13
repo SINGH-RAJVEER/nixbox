@@ -251,4 +251,4 @@ Run with a tracing filter:
 RUST_LOG=debug nixbox
 ```
 
-Tracing goes to stderr. The `nixbox` TUI and `nb` CLI accept the same variable; without it, the CLI and terminal UI log warnings and the desktop GUI only errors. The Building tab separately shows rebuild stdout and stderr and retains only the newest 1,000 lines.
+Tracing goes to stderr. The `nixbox` TUI and `nixbox-cli` CLI accept the same variable; without it, the CLI and terminal UI log warnings and the desktop GUI only errors. The Building tab separately shows rebuild stdout and stderr and retains only the newest 1,000 lines.
