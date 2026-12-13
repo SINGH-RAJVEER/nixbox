@@ -9,23 +9,24 @@ from version import release_version, set_version
 
 class ReleaseVersionTests(unittest.TestCase):
 	def test_channel_transitions(self):
-		self.assertEqual(release_version("0.4.5", nightly=True, date="20261025"), "0.4.6-nightly.20261025")
-		self.assertEqual(release_version("0.4.6", nightly=True, date="20261025", sequence="123"), "0.4.7-nightly.20261025.123")
-		self.assertEqual(release_version("0.4.7-nightly.20261024", nightly=True, date="20261025"), "0.4.7-nightly.20261025")
-		self.assertEqual(release_version("0.4.7-nightly.20261025", nightly=False), "0.4.7")
+		self.assertEqual(release_version("0.4.5", nightly=True, stamp="20261025T013000Z"), "0.4.6-nightly.20261025T013000Z")
+		self.assertEqual(release_version("0.4.6", nightly=True, stamp="20261025T013000Z", sequence="123"), "0.4.7-nightly.20261025T013000Z.123")
+		self.assertEqual(release_version("0.4.7-nightly.20261024", nightly=True, stamp="20261025T013000Z"), "0.4.7-nightly.20261025T013000Z")
+		self.assertEqual(release_version("0.4.7-nightly.20261025T013000Z", nightly=False), "0.4.7")
 
 	def test_explicit_versions(self):
-		for nightly, version in [(False, "1.0.0"), (True, "1.0.0-nightly.20261025.123")]:
+		for nightly, version in [(False, "1.0.0"), (True, "1.0.0-nightly.20261025T013000Z.123"), (True, "1.0.0-nightly.20261025.123")]:
 			self.assertEqual(release_version("0.4.6", nightly=nightly, version=version), version)
 
 	def test_invalid_channel_versions(self):
 		for options in [
-			{"nightly": False, "version": "0.4.7-nightly.20261025"},
-			{"nightly": False, "date": "20261025"},
-			{"nightly": True, "date": "20260230"},
-			{"nightly": True, "date": "2026-10-25"},
+			{"nightly": False, "version": "0.4.7-nightly.20261025T013000Z"},
+			{"nightly": False, "stamp": "20261025T013000Z"},
+			{"nightly": True, "stamp": "20260230T013000Z"},
+			{"nightly": True, "stamp": "2026-10-25"},
+			{"nightly": True, "stamp": "20261025T246000Z"},
 			{"nightly": True, "sequence": "01"},
-			{"nightly": True, "version": "0.4.7-nightly.20260230"},
+			{"nightly": True, "version": "0.4.7-nightly.20260230T013000Z"},
 			{"nightly": True, "version": "01.4.7"},
 		]:
 			with self.subTest(options=options), self.assertRaises(ValueError):
@@ -42,7 +43,7 @@ class ReleaseVersionTests(unittest.TestCase):
 				shutil.copyfile(source / file, target)
 			names = {tomllib.loads((root / member / "Cargo.toml").read_text())["package"]["name"] for member in workspace["members"]}
 			original_lock = tomllib.loads((root / "Cargo.lock").read_text())
-			for version in ["0.4.7-nightly.20261025.123", "0.4.7"]:
+			for version in ["0.4.7-nightly.20261025T013000Z.123", "0.4.7"]:
 				set_version(root, version)
 				self.assertEqual(tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"], version)
 				for member in workspace["members"]:

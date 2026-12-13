@@ -5,6 +5,7 @@
 	package ? "nixbox",
 	source,
 	buildJobs ? null,
+	checkoutStamp ? null,
 }:
 
 let
@@ -21,9 +22,15 @@ let
 			[ "nixbox-gui" ]
 		else
 			map (bin: bin.name) (builtins.fromTOML (builtins.readFile (source + "/crates/${package}/Cargo.toml"))).bin;
-	binary = lib.head binaries;
+	binary = if package == "nixbox-cli" then "nixbox-cli" else lib.head binaries;
+	installedBinaries = if package == "nixbox-cli" then [ binary ] else binaries;
+	legacyCli = package == "nixbox-cli" && builtins.elem "nb" binaries;
 	workspace = (builtins.fromTOML (builtins.readFile (source + "/Cargo.toml"))).workspace;
-	inherit (workspace.package) version;
+	cargoVersion = workspace.package.version;
+	nightlyStamp = builtins.match ".*-nightly[.]([0-9]{8}T[0-9]{6}Z)([.][0-9]+)?" cargoVersion;
+	stamp = if nightlyStamp == null then checkoutStamp else lib.head nightlyStamp;
+	version = if stamp == null then cargoVersion else stamp;
+	versionEnv = lib.optionalAttrs (stamp != null) { NIXBOX_BUILD_STAMP = stamp; };
 	crates = map builtins.baseNameOf workspace.members;
 	limitBuildJobs =
 		lib.optionalString (buildJobs != null) ''
@@ -70,7 +77,7 @@ let
 	# Cargo treats a package without a version as 0.0.0.
 	dependencyLockContents =
 		builtins.replaceStrings
-			(map (crate: "name = \"${crate}\"\nversion = \"${version}\"") crates)
+			(map (crate: "name = \"${crate}\"\nversion = \"${cargoVersion}\"") crates)
 			(map (crate: "name = \"${crate}\"\nversion = \"0.0.0\"") crates)
 			(builtins.unsafeDiscardStringContext (builtins.readFile (source + "/Cargo.lock")));
 	dependencyLock = pkgs.writeText "Cargo.lock" dependencyLockContents;
@@ -151,6 +158,7 @@ let
 				pkgs.jujutsu
 			];
 		}
+		// versionEnv
 	);
 in
 assert lib.assertMsg (
@@ -163,10 +171,16 @@ craneLib.buildPackage (
 		doCheck = false;
 		nativeBuildInputs =
 			commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ] ++ lib.optional gui pkgs.desktop-file-utils;
+		postPatch = lib.optionalString legacyCli ''
+			substituteInPlace crates/nixbox-cli/src/entry.rs \
+				--replace-fail 'env!("CARGO_BIN_NAME")' '"nixbox-cli"'
+		'';
 		postInstall = lib.optionalString bundlesLavapipe ''
 			test -r ${lib.escapeShellArg lavapipeIcd}
+		'' + lib.optionalString legacyCli ''
+			mv "$out/bin/nb" "$out/bin/nixbox-cli"
 		'' + ''
-					for executable in ${toString binaries}; do
+				for executable in ${toString installedBinaries}; do
 						wrapProgram "$out/bin/$executable" \
 							--prefix PATH : ${
 						lib.makeBinPath [
@@ -206,4 +220,5 @@ craneLib.buildPackage (
 	// lib.optionalAttrs bundlesLavapipe {
 		NIXBOX_LAVAPIPE_ICD = lavapipeIcd;
 	}
+	// versionEnv
 )

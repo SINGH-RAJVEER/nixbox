@@ -1,4 +1,4 @@
-//! `nb status` — what nixbox is pointed at and what it owns.
+//! `nixbox-cli status` — what nixbox is pointed at and what it owns.
 
 use std::path::Path;
 use std::process::ExitCode;
