@@ -18,6 +18,10 @@ pub struct InstallArgs {
 	#[arg(required = true, num_args = 1.., value_name = "PACKAGE")]
 	pub packages: Vec<String>,
 
+	/// Apply the nixpkgs settings suggested by the install check.
+	#[arg(long)]
+	pub apply_package_fixes: bool,
+
 	#[command(flatten)]
 	pub apply: ApplyOpts,
 }
@@ -64,6 +68,43 @@ pub async fn run(args: &InstallArgs, global: &GlobalArgs) -> Result<ExitCode> {
 	if ops.is_empty() {
 		eprintln!("Nothing to install.");
 		return Ok(ExitCode::SUCCESS);
+	}
+	if engine.config.flake_file().is_file() {
+		let attrs: Vec<_> = ops
+			.iter()
+			.filter_map(|op| match op {
+				Op::Install { hit, .. } => Some(hit.attr.clone()),
+				_ => None,
+			})
+			.collect();
+		let warnings = nixbox_core::preflight::install_warnings(&engine, scope, &attrs).await;
+		if args.apply_package_fixes {
+			let mut fixes: Vec<nixbox_core::options::OptionChange> = Vec::new();
+			for warning in warnings? {
+				eprintln!("{}", warning.message);
+				nixbox_core::preflight::merge_fixes(&mut fixes, warning.fixes);
+			}
+			if !fixes.is_empty() {
+				summary.splice(
+					0..0,
+					fixes.iter().map(nixbox_core::options::OptionChange::label),
+				);
+				ops.insert(
+					0,
+					Op::SetOptions {
+						scope,
+						changes: fixes,
+					},
+				);
+			}
+		} else if let Ok(warnings) = warnings {
+			for warning in warnings {
+				eprintln!("{}", warning.message);
+				for fix in warning.fixes {
+					eprintln!("  Available with --apply-package-fixes: {}", fix.label());
+				}
+			}
+		}
 	}
 	execute(
 		&mut engine,

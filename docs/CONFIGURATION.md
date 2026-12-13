@@ -19,6 +19,7 @@ The complete shape is:
 	"dendritic_detection": true,
 	"config_migration": false,
 	"quick_install": false,
+	"preflight_eval": true,
 	"nix_format": {
 		"indent": "tabs",
 		"indent_width": 4,
@@ -53,6 +54,7 @@ The complete shape is:
 | `nix_format.max_blank_lines` | `1` | The most consecutive blank lines kept in generated files, from 0 to 3. `nixbox-cli config set nix-blank-lines` sets it. |
 | `config_migration` | `false` | Enable configuration migration in Experimental settings and `nixbox-cli config migrate`. |
 | `quick_install` | `false` | Add and remove packages with `nix profile` and write them to the configuration without rebuilding it. **Sync system** in the GUI and TUI, or `nixbox-cli sync`, rebuilds it later. The GUI's Quick install switch under Experimental, the `Quick install` option on the TUI's `Experimental` settings page, and `nixbox-cli config set quick-install true` or `false` control it. It applies to `nixbox-cli install` and `nixbox-cli remove` too; `--rebuild` overrides it for one command. See [Quick install](QUICK_INSTALL.md). |
+| `preflight_eval` | `true` | Dry-run the build of a flake configuration before switching it, so evaluation errors stop the rebuild before anything is built or activated. A full flake update also checks the new lock first and restores the old one when the check fails. Package profile updates and VM builds skip the check. `nixbox-cli config set preflight-eval true` or `false` controls it. See [Before a rebuild](REBUILD_FAILURES.md#before-a-rebuild). |
 | `telemetry.enabled` | `true` for fresh installs | Master switch. Off stops all collection and preserves the category choices. Existing settings that are off or lack telemetry settings stay off. |
 | `telemetry.app_starts` | `true` | Count launches by release, interface, OS, and CPU architecture. |
 | `telemetry.activation_outcomes` | `false` | Count completed rebuilds and profile updates. Also includes target, outcome, and coarse duration. |
@@ -95,6 +97,8 @@ If `<root>/configuration.nix` does not exist and `nixos_main_file` is unset, Nix
 
 The generated package, flake and settings modules of earlier releases, such as `nixbox-home-packages.nix` and `nixbox-home-settings.nix`, are [folded into the main files on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been removed. Set `config_migration` to `true` before opening a legacy configuration to use the verified preview instead of the automatic upgrade.
 
+`<root>/nixbox-home-overrides.nix` and `<root>/nixbox-system-overrides.nix` are current generated modules, not legacy ones. NixBox creates one the first time a [rebuild recovery](REBUILD_FAILURES.md) action pins a package to an earlier nixpkgs or gives it priority in a file collision, and imports it from the target's main file. It holds only those pins and priorities, and neither the startup fold nor configuration migration folds or deletes it. Removing a package drops its entry. To remove an emptied module, delete it and its import line. See [Package overrides](MANAGED_FILES.md#package-overrides).
+
 `NIXBOX_CONFIG_DIR` does not move `settings.json`, `state.json`, or the package catalog cache.
 
 For host-side VM development, `NIXBOX_VM_BUILD=<absolute-output-link>` replaces rebuilds with `nix build <root>#nixosConfigurations.nixos.config.system.build.vm --out-link <absolute-output-link>`. It applies to both targets and recovery, builds without sudo, and leaves activation to a later VM boot. A target in package-profile mode gets the same VM build: package changes do not touch the host's package profile, and `nixbox-cli profile rollback` refuses to run. The `just vm-gui`, `just vm-tui`, and `just vm-cli` recipes set it together with isolated XDG directories. See [Development](DEVELOPMENT.md#testing-in-a-vm) for launch and boot commands.
@@ -113,7 +117,7 @@ NixBox writes a new catalog to `package-catalog.json.tmp` and renames it over th
 
 ## Recovery state
 
-NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, the last rebuild error, the targets with quick-installed changes awaiting a sync (`unsynced`), and the profile entries quick installs added (`quick_installs`).
+NixBox stores unfinished work at `$XDG_CONFIG_HOME/nixbox/state.json`, normally `~/.config/nixbox/state.json`. The file may contain queued operations, one in-progress rebuild descriptor, the last rebuild error, the targets with quick-installed changes awaiting a sync (`unsynced`), and the profile entries quick installs added (`quick_installs`). [Rebuild recovery](REBUILD_FAILURES.md) adds the classified last failure (`last_failure`), packages held back until a rebuild succeeds (`held_back`), the nixpkgs revision of the last successful configuration rebuild (`last_good`), a bisection that was running (`bisect`), and the packages that failed on each nixpkgs revision (`history`).
 
 When state becomes empty, NixBox removes the file. Load and save failures are intentionally non-fatal. A malformed state file is ignored, so it may need manual inspection if expected recovery does not happen.
 

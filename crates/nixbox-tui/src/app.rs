@@ -13,8 +13,9 @@ use crossterm::terminal::{
 use futures::StreamExt;
 use nixbox_config::{DEFAULT_CHANNEL, IndentStyle, InputMode, Target};
 use nixbox_core::{Engine, InstalledFlake, ManagedPackage, Session};
+#[cfg(test)]
+use nixbox_nix::Manifest;
 use nixbox_nix::{
-	Manifest,
 	build::BuildEvent,
 	flakes::{FlakeDetails, FlakeHit},
 	options::OptionSet,
@@ -142,6 +143,11 @@ pub(crate) enum AppEvent {
 		epoch: u64,
 		error: String,
 	},
+	InstallChecked {
+		identity: nixbox_config::ConfigurationIdentity,
+		op: Box<QueuedOp>,
+		reports: Vec<nixbox_nix::preflight::PackageReport>,
+	},
 	Build(BuildEvent),
 	/// A configuration migration step finished.
 	Migration {
@@ -172,6 +178,8 @@ pub(crate) struct App {
 	pub(crate) flake_details: Option<FlakeDetails>,
 	pub(crate) flake_details_scroll: u16,
 	pub(crate) flake_picker: Option<usize>,
+	pub(crate) install_checking: bool,
+	pub(crate) install_warning: Option<(QueuedOp, String, Vec<nixbox_core::options::OptionChange>)>,
 	pub(crate) flake_search_epoch: u64,
 	pub(crate) flake_detail_epoch: u64,
 	pub(crate) flake_query: String,
@@ -265,6 +273,8 @@ impl App {
 			flake_selected: 0,
 			flake_details: None,
 			flake_picker: None,
+			install_checking: false,
+			install_warning: None,
 			flake_details_scroll: 0,
 			flake_search_epoch: 0,
 			flake_detail_epoch: 0,
@@ -308,7 +318,11 @@ impl App {
 			Tab::Nixos,
 			Tab::Vcs,
 		];
-		if self.session.is_building() || !self.session.log.is_empty() || self.session.needs_sync() {
+		if self.session.is_building()
+			|| !self.session.log.is_empty()
+			|| self.session.needs_sync()
+			|| self.session.last_error.is_some()
+		{
 			tabs.push(Tab::Building);
 		}
 		if !self.session.queue.is_empty() {
@@ -352,6 +366,7 @@ impl App {
 		}
 	}
 
+	#[cfg(test)]
 	pub(crate) fn manifest_for(&self, scope: Target) -> &Manifest {
 		self.session.engine.manifest_for(scope)
 	}

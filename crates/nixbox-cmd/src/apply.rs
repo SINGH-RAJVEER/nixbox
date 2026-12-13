@@ -274,11 +274,24 @@ pub(crate) async fn run_activation(
 	let mut cancel = Some(cancel_tx);
 	let mut outcome = Outcome::Succeeded;
 	let mut terminal_outcome = None;
+	let mut errors = Vec::<String>::new();
 	loop {
 		tokio::select! {
 			event = build_rx.recv() => {
 				match event {
-					Some(BuildEvent::Line(line)) => eprintln!("{line}"),
+					Some(BuildEvent::Line(line)) => {
+						let clean = nixbox_nix::nix_log::strip_ansi(&line);
+						if clean.trim_start().starts_with("error:") {
+							if errors.len() == 64 { errors.remove(0); }
+							errors.push(clean);
+						} else if let Some(error) = errors.last_mut()
+							&& error.len() < 16_384
+						{
+							error.push('\n');
+							error.push_str(&clean);
+						}
+						eprintln!("{line}");
+					}
 					Some(BuildEvent::Nix(log)) => {
 						for line in log.plain_lines() {
 							eprintln!("{line}");
@@ -346,6 +359,21 @@ pub(crate) async fn run_activation(
 		}
 		Outcome::Failed(error) => {
 			finish_in_progress(Some(error.clone()));
+			if let Some(failure) = nixbox_nix::failure::classify(&errors)
+				&& let Some(mut state) = PersistedState::load()
+			{
+				state.last_failure = Some(nixbox_core::failure::FailedRebuild {
+					scope,
+					failure,
+					batch: Vec::new(),
+					activation,
+				});
+				state.save()?;
+				eprintln!(
+					"Run `{} resume --recovery` to see available recovery actions.",
+					crate::program()
+				);
+			}
 			eprintln!("Activation failed: {error}");
 			eprintln!(
 				"Your manifests are written; fix the error and run `{} {retry}`.",
@@ -411,6 +439,7 @@ fn finish_in_progress(error: Option<String>) {
 	let mut state = PersistedState::load().unwrap_or_default();
 	state.in_progress = None;
 	state.last_error = error;
+	state.last_failure = None;
 	let _ = state.save();
 }
 

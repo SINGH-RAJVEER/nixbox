@@ -31,9 +31,11 @@ None of these are written back to the settings file. `nixbox-cli config set` is 
 
 For supported dendritic configurations, `status` and `doctor` report `flake.nix` as the integration entry point. `scan` includes packages in connected classed feature modules and marks those external entries read-only. Installs, managed removals, and profile operations use generated flake-parts modules. Unsupported layouts fail with a discovery diagnostic. See [Dendritic support](DENDRITIC_PLAN.md).
 
-`nixbox-cli config set dendritic-detection false` disables native discovery and uses conventional file placement. Set it to `true` to restore automatic dendritic handling. Saved work must be completed or discarded before changing modes. Disabled detection refuses writes or rebuilds in a dendritic tree; it does not convert the tree to a conventional layout.
+`nixbox-cli config set dendritic-detection false` disables native discovery and uses conventional file placement. Set it to `true` to restore automatic dendritic handling. Saved work, including packages held back by a recovery action, must be completed or discarded before changing modes. Disabled detection refuses writes or rebuilds in a dendritic tree; it does not convert the tree to a conventional layout.
 
 `nixbox-cli config set quick-install true` turns on [quick install](QUICK_INSTALL.md), the same setting the GUI and TUI use. `nixbox-cli install` and `nixbox-cli remove` then add the change to your profile with `nix profile` and leave the rebuild for `nixbox-cli sync`; `--rebuild` rebuilds straight away for one command.
+
+`nixbox-cli config set preflight-eval false` stops the dry run that checks a flake configuration before each switch, and the check of a new lock during `nixbox-cli update`. It is on by default. See [Before a rebuild](REBUILD_FAILURES.md#before-a-rebuild).
 
 `nixbox-cli config set nix-indent spaces`, `nixbox-cli config set nix-indent-width 2`, and `nixbox-cli config set nix-blank-lines 0` set the style for generated Nix modules and new inline profile and Home Manager PATH imports. See [Formatting](MANAGED_FILES.md#formatting).
 
@@ -49,12 +51,12 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 
 | Command | Purpose |
 | --- | --- |
-| `nixbox-cli install <package>...` | Add packages and rebuild. With a package profile set up, update the profile instead. |
+| `nixbox-cli install <package>...` | Add packages and rebuild. With a package profile set up, update the profile instead. In a flake configuration it first checks each package against the target's nixpkgs settings and prints the ones that would be refused, with the settings that allow them. `--apply-package-fixes` adds those settings to the same rebuild. |
 | `nixbox-cli remove <package>...` | Drop packages and rebuild, or update the profile. Aliases: `rm`, `uninstall`. |
 | `nixbox-cli migrate <package>...` | Move hand-declared packages into the managed file. `-a` migrates everything that can move cleanly. |
 | `nixbox-cli apply` | Rewrite the managed file and rebuild without changing the package set. With a package profile, update the profile; `--configuration` rebuilds instead. |
 | `nixbox-cli profile <setup\|teardown\|generations\|rollback>` | Move the target's packages into an independent profile and back, list its generations, or roll it back. See [Package profiles](#package-profiles). |
-| `nixbox-cli resume` | Finish work a previous run left behind: an interrupted rebuild, or a queue the TUI saved. `--discard` throws it away instead. |
+| `nixbox-cli resume` | Finish work a previous run left behind: an interrupted rebuild, or a queue the TUI saved. `--discard` throws it away instead, first writing back any packages a held-back rebuild or a package search left out of their manifests. After a rebuild failure NixBox recognises, `--recovery` lists the [recovery actions](REBUILD_FAILURES.md) and `--recovery <INDEX>` applies one, starting from 1; `--yes` skips the confirmation. |
 | `nixbox-cli update` | Update every flake input with `nix flake update`, rebuild NixOS, then switch a standalone Home Manager configuration if the flake has one. Rewrites nothing nixbox manages. Accepts `--dry-run` and `--yes`. See [Updating the system](#updating-the-system). |
 | `nixbox-cli sync` | Rebuild every target whose [quick-installed](QUICK_INSTALL.md) changes are not active yet, one at a time, and remove the temporary profile entries. Accepts `--dry-run` and `--yes`. |
 

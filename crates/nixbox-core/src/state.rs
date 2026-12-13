@@ -56,11 +56,28 @@ pub struct PersistedState {
 	/// Packages left out of their manifest until a rebuild succeeds.
 	#[serde(default)]
 	pub held_back: Vec<crate::failure::HeldBack>,
+	/// The nixpkgs of the last successful configuration rebuild.
+	#[serde(default)]
+	pub last_good: Option<nixbox_nix::preflight::LockedNixpkgs>,
+	/// A bisection that was running. It is not resumed: its packages go
+	/// back into the manifest.
+	#[serde(default)]
+	pub bisect: Option<crate::failure::Bisect>,
+	/// Packages that failed, and on which nixpkgs.
+	#[serde(default)]
+	pub history: Vec<crate::failure::FailureRecord>,
 }
 
 impl PersistedState {
+	/// Refuses `config` when the saved work belongs to another configuration.
+	/// The last failure is informational and is not checked: restoring reads
+	/// it only when the context matches.
 	pub fn ensure_context(&self, config: &Config) -> Result<()> {
-		if self.pending_queue.is_empty() && self.in_progress.is_none() {
+		if self.pending_queue.is_empty()
+			&& self.in_progress.is_none()
+			&& self.held_back.is_empty()
+			&& self.bisect.is_none()
+		{
 			return Ok(());
 		}
 		match &self.context {
@@ -75,6 +92,18 @@ impl PersistedState {
 		}
 		Ok(())
 	}
+
+	/// Refuses to `action` while saved work is bound to the selected
+	/// configuration: a queue, an interrupted rebuild, packages held back, or
+	/// a package search.
+	pub fn ensure_idle(&self, action: &str) -> Result<()> {
+		anyhow::ensure!(
+			self.pending_queue.is_empty() && self.in_progress.is_none(),
+			"finish or discard saved work before {action}"
+		);
+		ensure_no_recovery(&self.held_back, self.bisect.as_ref(), action)
+	}
+
 	#[must_use]
 	pub fn is_empty(&self) -> bool {
 		self.pending_queue.is_empty()
@@ -84,6 +113,9 @@ impl PersistedState {
 			&& self.quick_installs.is_empty()
 			&& self.last_failure.is_none()
 			&& self.held_back.is_empty()
+			&& self.bisect.is_none()
+			&& self.last_good.is_none()
+			&& self.history.is_empty()
 	}
 
 	/// Reads the saved state, or `None` when there is nothing to resume.
@@ -122,6 +154,32 @@ impl PersistedState {
 	pub fn clear() -> Result<()> {
 		Self::default().save()
 	}
+}
+
+/// Refuses to `action` while packages are out of their manifest for a
+/// held-back rebuild or a package search. Only the configuration that left
+/// them out can put them back.
+pub(crate) fn ensure_no_recovery(
+	held_back: &[crate::failure::HeldBack],
+	bisect: Option<&crate::failure::Bisect>,
+	action: &str,
+) -> Result<()> {
+	if let Some(bisect) = bisect {
+		anyhow::bail!(
+			"a package search is running on the {} configuration; let it finish or cancel it before {action}",
+			bisect.scope.label()
+		);
+	}
+	if let Some(first) = held_back.first() {
+		let names: Vec<&str> = held_back.iter().map(|held| held.package.as_str()).collect();
+		anyhow::bail!(
+			"{} {} held back from the {} manifest; rebuild that target on its original configuration, or discard the saved work there, before {action}",
+			names.join(", "),
+			if names.len() == 1 { "is" } else { "are" },
+			first.scope.label()
+		);
+	}
+	Ok(())
 }
 
 pub fn state_path() -> Result<PathBuf> {

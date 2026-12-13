@@ -2,7 +2,7 @@
 
 ## Ownership rule
 
-Your main files are NixBox's working area. In a conventional configuration, Home Manager packages, flake outputs and package options go into the Home Manager main file (`home.nix` by default), and NixOS ones into the NixOS main file (`configuration.nix`). There is no separate package or settings module to keep in sync, and you can edit everything NixBox writes.
+Your main files are NixBox's working area. In a conventional configuration, Home Manager packages, flake outputs and package options go into the Home Manager main file (`home.nix` by default), and NixOS ones into the NixOS main file (`configuration.nix`). There is no separate package or settings module to keep in sync, and you can edit everything NixBox writes. The one exception is the generated [overrides module](#package-overrides), which holds package pins and priorities set by rebuild recovery.
 
 NixBox never renders these files. Before every operation it reads the file from disk, finds the list or line it needs, and adds or removes single lines or single list items. Your own entries, comments, ordering and formatting stay as you wrote them, and anything you add, remove or reorder by hand is picked up by the next operation.
 
@@ -207,6 +207,32 @@ Each option is one `path = value;` line. Path segments that are not plain Nix id
 
 NixBox treats every top-level line of that exact shape as an option it can edit, including ones you wrote, such as `home.username = "me";`. An option the main file sets any other way, such as inside `programs.git = { ... };` or across several lines, is locked in the options panel as set in that file, as is one defined in any other file under the configuration root, because a second definition of a non-mergeable value fails evaluation. See [What can be edited](PACKAGE_OPTIONS.md#what-can-be-edited).
 
+## Package overrides
+
+Two [rebuild recovery](REBUILD_FAILURES.md) actions need more than a package list item. **Let `<package>` win the collision** gives one package priority over another that provides the same file. **Pin `<package>` to nixpkgs `<rev>`** takes a package from the last nixpkgs revision that built it while the current one fails. NixBox keeps both in a generated module per target, `nixbox-home-overrides.nix` or `nixbox-system-overrides.nix`, instead of the main file:
+
+```nix
+# Managed by nixbox. Do not edit by hand.
+# nixbox:overrides {"priorities":["fd"],"pins":{"zed-editor":{"owner":"NixOS","repo":"nixpkgs","rev":"...","nar_hash":"..."}}}
+{ lib, pkgs, ... }:
+let
+	pinned0 = import (builtins.fetchTree { type = "github"; owner = "NixOS"; repo = "nixpkgs"; rev = "..."; narHash = "..."; }) { system = pkgs.stdenv.hostPlatform.system; inherit (pkgs) config; };
+in
+{
+	environment.systemPackages = [
+		(lib.hiPrio pkgs.fd)
+		pinned0.zed-editor
+	];
+}
+```
+
+This is a current generated file, not a legacy module. The [startup fold](#upgrading-existing-configurations) and [configuration migration](#configuration-migration) never fold or delete it, and they leave its import in place. NixBox reads it back from the JSON on the marker line and rewrites the whole file on every change, so do not edit it by hand.
+
+- A package given priority stays in the main file's package list; the module only adds `lib.hiPrio`. A pinned package leaves the package list while it is pinned and still shows as managed in the Installed tab.
+- The file is created the first time either action runs. In a conventional configuration it sits at the configuration root, and NixBox adds its import to the target's main file. In a dendritic layout it is a classed module in the selected output's generated `nixbox/` directory, which import-tree loads, so `flake.nix` is not edited.
+- `nixbox-cli config migrate-dendritic` refuses to adopt legacy modules while a root-level overrides module exists, because the converted output would read an empty native module while the old one stays imported. Delete the module and its import line, convert, then apply those recovery actions again. An overrides module already in the native `nixbox/` directory does not block it.
+- Removing a package also drops its pin or priority. The module stays in place, with an empty list, once nothing is left in it. To remove an empty module, delete the file, and in a conventional configuration its import line in the main file, then rebuild.
+
 ## Dendritic layouts and imports
 
 For dendritic configurations, NixBox edits the existing classed module of the selected output or user. Shared and computed modules are read-only until there is a unique literal module to edit. Input declarations live in the root flake or in its existing flake-file input set. Preview legacy adoption with `nixbox-cli config migrate-dendritic --dry-run --json`. See [Dendritic support](DENDRITIC_PLAN.md).
@@ -230,7 +256,8 @@ Pressing `Enter` in package search performs these checks before queuing work:
 1. If a local catalog exists, verify that it still matches `flake.lock`. A mismatch starts catalog refresh and postpones installation.
 2. Require a selected result.
 3. Reject a package already managed or already queued for the selected target.
-4. Append an `Install` operation to the queue and persist recovery state.
+4. In a flake configuration, check the package against the target's nixpkgs settings. A package that would be refused, or that failed a rebuild before on the same nixpkgs revision, opens a **Before installing** dialog: install anyway, apply the suggested setting with the install when there is one, or cancel.
+5. Append an `Install` operation to the queue and persist recovery state.
 
 When the queue drains, NixBox reads the main file again, adds the package to its package list, marks changed paths for Git visibility, and starts a rebuild, or a profile build for a target in profile mode. A build already in progress leaves the new operation queued.
 
@@ -274,9 +301,9 @@ CLI writes require `--yes`. Add `--verify` to compare evaluations during a dry r
 
 Each queued operation records its target. `drain_queue` takes the target of the first item, extracts every queued operation for that target, applies them in order, and starts one rebuild if at least one file mutation succeeded. It leaves operations for the other target in the queue.
 
-Before a rebuild starts, NixBox stores the active target, label and activation in `state.json`: `packages` for a profile build, `configuration` for a rebuild. Records without one, and the `packages-and-configuration` value an unreleased build wrote, mean a rebuild. The configuration files have already been written at this point. On restart, an in-progress descriptor causes NixBox to run the same activation again before draining the pending queue. If there is no interrupted rebuild, queued operations resume immediately.
+Before a rebuild starts, NixBox stores the active target, label and activation in `state.json`: `packages` for a profile build, `configuration` for a rebuild. Records without one, and the `packages-and-configuration` value an unreleased build wrote, mean a rebuild. The configuration files have already been written at this point. On restart, an in-progress descriptor causes NixBox to run the same activation again before draining the pending queue. If there is no interrupted rebuild, queued operations resume immediately, unless a failed rebuild was saved with them.
 
-Successful rebuilds clear the previous error, rescan external packages, persist state, and continue the queue. Failed rebuilds keep the changed files, save the error, and continue draining queued work. Cancellation clears the active rebuild descriptor but leaves pending operations paused.
+Successful rebuilds clear the previous error, rescan external packages, persist state, and continue the queue. Failed rebuilds keep the changed files and save the error. When NixBox has [recovery actions](REBUILD_FAILURES.md) for the failure, pending operations stay paused so a fix runs before them; otherwise the queue continues. Undo, Apply now in the GUI, `a` in the TUI Queue tab, and queueing another operation resume it. Dismissing the error in the GUI only clears it. A restart does not resume a queue saved with a failure either, because the batch Undo needs is kept only in memory, so a restart cannot tell which failures paused the queue. Cancellation clears the active rebuild descriptor but leaves pending operations paused.
 
 ## Rebuild command selection
 
