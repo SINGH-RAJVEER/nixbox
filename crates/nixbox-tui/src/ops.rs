@@ -22,6 +22,23 @@ pub(crate) fn cancel_build(app: &mut App) {
 	}
 }
 
+/// Applies the queue now, such as after a failed rebuild paused it.
+pub(crate) fn apply_queue(app: &mut App) {
+	if app.session.is_building() {
+		app.status = "Wait for the running rebuild before applying the queue.".into();
+		return;
+	}
+	if app.session.queue.is_empty() {
+		return;
+	}
+	app.status = match app.session.drain() {
+		Some(label) => format!("{label}..."),
+		None => "The queued changes could not be written; see the build log.".into(),
+	};
+	app.tab = Tab::Building;
+	app.clamp_installed_selection();
+}
+
 /// Updates every flake input and rebuilds the system onto them.
 pub(crate) fn update_system(app: &mut App) {
 	match app.session.start_update() {
@@ -45,7 +62,12 @@ pub(crate) fn sync_system(app: &mut App) {
 /// Hands `op` to the session and reports what became of it: started, queued
 /// behind the running rebuild, or already waiting.
 fn enqueue(app: &mut App, op: QueuedOp, queued: String, duplicate: String) {
-	match app.session.enqueue(op) {
+	let outcome = app.session.enqueue(op);
+	report_enqueue(app, outcome, queued, duplicate);
+}
+
+fn report_enqueue(app: &mut App, outcome: Enqueued, queued: String, duplicate: String) {
+	match outcome {
 		Enqueued::Duplicate => app.status = duplicate,
 		Enqueued::Queued => {
 			app.status = queued;
@@ -82,17 +104,86 @@ pub(crate) async fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>)
 
 	let scope = app.session.engine.config.target;
 	let attr = hit.attr.clone();
-	if app.manifest_for(scope).packages.contains(&attr) {
+	if app.session.engine.is_tracked(&attr, scope)
+		|| app.session.queue.iter().any(|op| matches!(op, QueuedOp::Install { hit, scope: queued } if hit.attr == attr && *queued == scope))
+	{
 		app.status = format!("{attr} already tracked or queued.");
 		return Ok(());
 	}
-	enqueue(
-		app,
-		QueuedOp::Install { hit, scope },
-		format!("Queued install: {attr}."),
-		format!("{attr} already tracked or queued."),
-	);
+	if app.install_checking {
+		return Ok(());
+	}
+	let op = QueuedOp::Install { hit, scope };
+	let config = app.session.engine.config.clone();
+	if config.flake_file().is_file() {
+		app.install_checking = true;
+		app.status = format!("Checking {attr}...");
+		let tx = tx.clone();
+		tokio::spawn(async move {
+			let reports = nixbox_core::preflight::package_reports(&config, scope, &[attr])
+				.await
+				.unwrap_or_default();
+			let _ = tx
+				.send(AppEvent::InstallChecked {
+					identity: config.identity(),
+					op: Box::new(op),
+					reports,
+				})
+				.await;
+		});
+	} else {
+		install_checked(app, op, &[]);
+	}
 	Ok(())
+}
+
+pub(crate) fn install_checked(
+	app: &mut App,
+	op: QueuedOp,
+	reports: &[nixbox_nix::preflight::PackageReport],
+) {
+	let QueuedOp::Install { hit, scope } = &op else {
+		return;
+	};
+	let attr = hit.attr.clone();
+	let mut messages: Vec<_> = app.session.history_warning(&op).into_iter().collect();
+	let mut fixes = Vec::new();
+	for warning in nixbox_core::preflight::warnings_from(&app.session.engine, *scope, reports) {
+		messages.push(warning.message);
+		nixbox_core::preflight::merge_fixes(&mut fixes, warning.fixes);
+	}
+
+	if messages.is_empty() {
+		enqueue(
+			app,
+			op,
+			format!("Queued install: {attr}."),
+			format!("{attr} already tracked or queued."),
+		);
+	} else {
+		app.install_warning = Some((op, messages.join("\n"), fixes));
+	}
+}
+
+pub(crate) fn confirm_install_warning(app: &mut App, apply_fix: bool) {
+	let Some((op, _, fixes)) = app.install_warning.take() else {
+		return;
+	};
+	let mut ops = Vec::new();
+	if apply_fix && !fixes.is_empty() {
+		ops.push(QueuedOp::SetOptions {
+			scope: op.scope(),
+			changes: fixes,
+		});
+	}
+	ops.push(op);
+	let outcome = app.session.enqueue_all(ops);
+	report_enqueue(
+		app,
+		outcome,
+		"Queued install.".into(),
+		"Already queued.".into(),
+	);
 }
 
 pub(crate) async fn install_selected_flake(
@@ -601,12 +692,16 @@ mod tests {
 
 	#[tokio::test]
 	async fn installing_during_a_rebuild_queues_behind_it() {
-		let (tx, _rx) = mpsc::channel(1);
+		let (tx, mut rx) = mpsc::channel(1);
 		let mut app = test_app();
 		let _cancel = app.session.fake_build(Target::HomeManager, "build");
 		app.results = vec![hit("ripgrep")];
 
 		install_selected(&mut app, &tx).await.unwrap();
+		if app.install_checking {
+			let event = rx.recv().await.expect("metadata check completes");
+			crate::handlers::handle_app_event(&mut app, &tx, event);
+		}
 		install_selected(&mut app, &tx).await.unwrap();
 
 		assert_eq!(app.session.queue.len(), 1);

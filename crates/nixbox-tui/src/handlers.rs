@@ -14,9 +14,9 @@ use crate::nav::{
 	open_settings,
 };
 use crate::ops::{
-	cancel_build, confirm_flake_choice, install_selected, install_selected_flake, migrate_all,
-	migrate_selected, migrate_selected_across, schedule_flake_details, schedule_flake_search,
-	schedule_search, sync_system, uninstall_selected, update_system,
+	apply_queue, cancel_build, confirm_flake_choice, install_selected, install_selected_flake,
+	migrate_all, migrate_selected, migrate_selected_across, schedule_flake_details,
+	schedule_flake_search, schedule_search, sync_system, uninstall_selected, update_system,
 };
 use crate::options::{
 	handle_panel_key, on_build_ended, on_options_failed, on_options_loaded, open_options_panel,
@@ -78,6 +78,18 @@ async fn handle_key_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: CtEven
 
 	if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
 		app.should_quit = true;
+		return Ok(());
+	}
+
+	if let Some((_, _, fixes)) = &app.install_warning {
+		match key.code {
+			KeyCode::Esc => app.install_warning = None,
+			KeyCode::Char('i') => crate::ops::confirm_install_warning(app, false),
+			KeyCode::Char('f') if !fixes.is_empty() => {
+				crate::ops::confirm_install_warning(app, true)
+			}
+			_ => {}
+		}
 		return Ok(());
 	}
 
@@ -177,8 +189,25 @@ async fn handle_key_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: CtEven
 				KeyCode::Char('c') => cancel_build(app),
 				KeyCode::Char('u') => update_system(app),
 				KeyCode::Char('s') => sync_system(app),
+				KeyCode::Char(digit @ '1'..='9') if !app.session.is_building() => {
+					let index = digit as usize - '1' as usize;
+					if let Some(remedy) = app.session.remedies().into_iter().nth(index) {
+						let label = remedy.label();
+						app.status = match app.session.apply_remedy(remedy) {
+							Ok(nixbox_core::Enqueued::NotWritten) => {
+								"See the build log for the result.".into()
+							}
+							Ok(_) => label,
+							Err(error) => error,
+						};
+						app.clamp_installed_selection();
+					}
+				}
 				_ => {}
 			}
+		}
+		if app.tab == Tab::Queue && key.code == KeyCode::Char('a') {
+			apply_queue(app);
 		}
 		return Ok(());
 	};
@@ -443,7 +472,7 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 			}
 			match app.configuration_choices.get(app.settings_cursor).cloned() {
 				Some(choice) => match app.session.select_configuration(&choice) {
-					Ok(()) => {
+					Ok(restored) => {
 						app.nixos.abort();
 						app.nixos = Default::default();
 						app.options_cache.clear();
@@ -452,7 +481,9 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 						if let Some(task) = app.options_task.take() {
 							task.abort();
 						}
-						format!("Configuration set to {}.", choice.label)
+						app.status = format!("Configuration set to {}.", choice.label);
+						crate::state::show_restored(app, restored);
+						std::mem::take(&mut app.status)
 					}
 					Err(error) => format!("Could not change configuration: {error:#}"),
 				},
@@ -674,6 +705,26 @@ pub(crate) fn handle_app_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: A
 		AppEvent::OptionsFailed { epoch, error } => on_options_failed(app, epoch, error),
 		AppEvent::Migration { epoch, finished } => {
 			crate::migration::on_finished(app, epoch, *finished)
+		}
+		AppEvent::InstallChecked {
+			identity,
+			op,
+			reports,
+		} => {
+			app.install_checking = false;
+			let reason = if app.session.engine.config.identity() != identity {
+				"the configuration changed"
+			} else if app.repository.busy {
+				"a repository operation is running"
+			} else {
+				crate::ops::install_checked(app, *op, &reports);
+				return;
+			};
+			let name = match op.as_ref() {
+				nixbox_core::Op::Install { hit, .. } => hit.attr.clone(),
+				other => other.label(),
+			};
+			app.status = format!("Install of {name} cancelled: {reason}.");
 		}
 		AppEvent::Build(event) => {
 			let Some(ended) = app.session.on_build_event(event) else {

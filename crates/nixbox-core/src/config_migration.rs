@@ -359,10 +359,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
 pub fn apply(config: &Config, plan: &Plan) -> Result<()> {
 	ensure!(config.config_migration, DISABLED);
 	if let Some(saved) = PersistedState::load() {
-		ensure!(
-			saved.pending_queue.is_empty() && saved.in_progress.is_none(),
-			"finish or discard saved work before migrating the configuration"
-		);
+		saved.ensure_idle("migrating the configuration")?;
 	}
 	if plan.changes.is_empty() {
 		bail!("nothing to migrate");

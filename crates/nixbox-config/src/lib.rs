@@ -236,6 +236,10 @@ pub struct Config {
 	/// it before anything is built or activated.
 	#[serde(default = "default_preflight_eval")]
 	pub preflight_eval: bool,
+	/// How the next rebuild runs. Set by the session for one rebuild and
+	/// never saved.
+	#[serde(skip)]
+	pub run: RunOptions,
 	/// Desktop keyboard overrides. Missing actions use their defaults; empty lists disable them.
 	#[serde(default)]
 	pub gui_shortcuts: BTreeMap<String, Vec<String>>,
@@ -318,6 +322,7 @@ impl Default for Config {
 			quick_install: false,
 			config_migration: false,
 			preflight_eval: default_preflight_eval(),
+			run: RunOptions::default(),
 			gui_shortcuts: BTreeMap::new(),
 			telemetry: TelemetrySettings::default(),
 			nix_format: NixFormat::default(),
@@ -445,6 +450,14 @@ impl Config {
 			Target::HomeManager => self.config_root().join("nixbox-home-flakes.nix"),
 			Target::NixosSystem => self.config_root().join("nixbox-system-flakes.nix"),
 		}
+	}
+
+	/// The generated module holding package priorities and pins.
+	pub fn overrides_file_for(&self, target: Target) -> PathBuf {
+		self.generated_dir_for(target).join(match target {
+			Target::HomeManager => "nixbox-home-overrides.nix",
+			Target::NixosSystem => "nixbox-system-overrides.nix",
+		})
 	}
 
 	/// Returns the file nixbox writes `target`'s package options into: the
@@ -737,4 +750,29 @@ mod tests {
 			PathBuf::from("/tmp/configuration.nix")
 		);
 	}
+}
+
+/// One-off adjustments to a single rebuild.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunOptions {
+	/// Build locally when a binary cache cannot be reached
+	/// (`--option fallback true`).
+	pub fallback: bool,
+	/// Time to wait before retrying a transient failure.
+	pub retry_delay: std::time::Duration,
+	/// Only check the configuration instead of switching to it.
+	pub check: Option<CheckLevel>,
+	/// Have Home Manager move files in its way aside with this extension.
+	pub backup_extension: Option<String>,
+	/// Delete old generations and unreferenced store paths first.
+	pub collect_garbage: bool,
+}
+
+/// How far a check-only rebuild goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckLevel {
+	/// Evaluate the configuration.
+	Evaluate,
+	/// Build it, without activating anything.
+	Build,
 }

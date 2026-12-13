@@ -38,13 +38,20 @@ pub enum FailureKind {
 	/// A fixed-output derivation fetched something other than its hash.
 	HashMismatch { package: String },
 	/// Two packages put a file at the same path.
-	Collision { path: String },
+	Collision {
+		path: String,
+		/// The `name-version` of each package that provides it.
+		#[serde(default)]
+		owners: Vec<String>,
+	},
 	/// Home Manager would overwrite a file it does not manage.
 	FileInTheWay { path: String },
 	/// A download or substituter could not be reached.
 	Network,
 	/// The disk the store lives on is full.
 	DiskFull,
+	/// The output did not identify a specific failure.
+	Other,
 }
 
 /// A classified failure plus the one line that says why.
@@ -74,7 +81,8 @@ impl FailureKind {
 			| Self::Collision { .. }
 			| Self::FileInTheWay { .. }
 			| Self::Network
-			| Self::DiskFull => None,
+			| Self::DiskFull
+			| Self::Other => None,
 		}
 	}
 }
@@ -138,10 +146,10 @@ fn classify_builder(reason: &str) -> Option<RebuildFailure> {
 		return None;
 	};
 	// buildEnv reports a collision from inside the environment's builder.
-	if let Some(path) = collision_path(reason) {
+	if let Some((path, owners)) = collision_path(reason) {
 		return Some(RebuildFailure {
 			summary: format!("Two packages both provide {path}"),
-			kind: FailureKind::Collision { path },
+			kind: FailureKind::Collision { path, owners },
 		});
 	}
 	let package = store_name(drv).to_string();
@@ -191,8 +199,8 @@ fn classify_one(reason: &str) -> Option<RebuildFailure> {
 		FailureKind::HashMismatch {
 			package: store_name(drv).to_string(),
 		}
-	} else if let Some(path) = collision_path(reason) {
-		FailureKind::Collision { path }
+	} else if let Some((path, owners)) = collision_path(reason) {
+		FailureKind::Collision { path, owners }
 	} else if reason.starts_with("Existing file")
 		&& (reason.contains("would be clobbered")
 			// Before Home Manager moved to backups, this was the error;
@@ -223,24 +231,76 @@ fn classify_one(reason: &str) -> Option<RebuildFailure> {
 /// `pkgs.buildEnv error: two given paths contain a conflicting subpath:`
 /// names the colliding files on the next lines; older nix says
 /// `collision between '<a>' and '<b>'`.
-fn collision_path(reason: &str) -> Option<String> {
+///
+/// Returns the first path and the `name-version` of every package named.
+fn collision_path(reason: &str) -> Option<(String, Vec<String>)> {
 	// Inside a builder's log tail every line starts with `> `.
 	let lines: Vec<&str> = reason
 		.lines()
 		.map(|line| line.trim().trim_start_matches('>').trim_start())
 		.collect();
-	if let Some(at) = lines
+	let paths: Vec<&str> = if let Some(at) = lines
 		.iter()
 		.position(|line| line.contains("conflicting subpath"))
 	{
-		return between(lines.get(at + 1)?, "", '`', '\'').map(str::to_string);
-	}
-	if reason.starts_with("collision between") {
-		return between(reason, "collision between", '`', '\'')
-			.or_else(|| between(reason, "collision between", '\'', '\''))
-			.map(str::to_string);
-	}
-	None
+		lines
+			.iter()
+			.skip(at + 1)
+			.take(2)
+			.filter_map(|line| between(line, "", '`', '\''))
+			.collect()
+	} else if reason.starts_with("collision between") {
+		let quoted = |open, close| {
+			let first = between(reason, "collision between", open, close)?;
+			let second = between(reason, " and ", open, close);
+			Some(
+				[Some(first), second]
+					.into_iter()
+					.flatten()
+					.collect::<Vec<_>>(),
+			)
+		};
+		quoted('`', '\'').or_else(|| quoted('\'', '\''))?
+	} else {
+		return None;
+	};
+	let first = (*paths.first()?).to_string();
+	let owners = paths.iter().filter_map(|path| owner(path)).collect();
+	Some((first, owners))
+}
+
+/// The package a store path belongs to: `foo-1.0` for
+/// `/nix/store/<hash>-foo-1.0/bin/x`.
+fn owner(path: &str) -> Option<String> {
+	let top = path.strip_prefix("/nix/store/")?.split('/').next()?;
+	Some(store_name(top).to_string())
+}
+
+/// The package a removal message suggests instead, from nixpkgs's
+/// phrasings: `renamed to/replaced by 'x'`, `Use 'x' instead`, and
+/// `Consider using 'x' instead`.
+#[must_use]
+pub fn replacement(message: &str) -> Option<String> {
+	[
+		"renamed to/replaced by",
+		"renamed to",
+		"Consider using",
+		"Use",
+	]
+	.iter()
+	.find_map(|lead| {
+		let rest = &message[message.find(lead)? + lead.len()..];
+		let rest = rest.trim_start();
+		let close = match rest.chars().next()? {
+			'\'' => '\'',
+			'`' => '`',
+			'"' => '"',
+			_ => return None,
+		};
+		let inner = &rest[1..];
+		let name = &inner[..inner.find(close)?];
+		(!name.is_empty() && !name.contains(' ')).then(|| name.to_string())
+	})
 }
 
 /// A nixpkgs alias throw: `<attr> has been removed ...` or
