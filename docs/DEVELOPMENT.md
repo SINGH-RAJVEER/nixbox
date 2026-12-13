@@ -96,10 +96,9 @@ Using the shell matters on NixOS because a Rustup toolchain can retain linker wr
 | `just check` | Type-check the workspace, except the GUI, without code generation. |
 | `just test` | Run the workspace test suite, except the GUI's. |
 | `just release-cli` | Build the `nixbox-cli` release binary. |
-| `just run` | Start the debug terminal UI. |
+| `just tui` | Start the debug terminal UI. |
 | `just fmt` | Format every crate with rustfmt. |
 | `just lint` | Run Clippy for the workspace and deny warnings. |
-| `just fix` | Run formatting and linting. Despite the name, Clippy is not invoked with automatic fixes. |
 | `just gui` | Start the debug desktop GUI. Needs the devenv shell. |
 | `just gui-ci` | Lint and test the desktop `nixbox` crate on its own. |
 | `just release-gui` | Build the desktop `nixbox` release binary. |
@@ -152,9 +151,9 @@ The project does not contain end-to-end terminal snapshot tests. Unit tests cann
 For an existing dendritic configuration, use the independent copy-and-test workflow:
 
 ```sh
-just vm-dendritic-seed ~/.config/nixos-dendritic
-just vm-dendritic-cli --target nixos install hello --no-rebuild --yes
-just vm-dendritic-cli --target home-manager install cowsay --no-rebuild --yes
+bash vm/dendritic.sh seed ~/.config/nixos-dendritic
+devenv shell -- bash vm/dendritic.sh cli --target nixos install hello --no-rebuild --yes
+devenv shell -- bash vm/dendritic.sh cli --target home-manager install cowsay --no-rebuild --yes
 just vm-dendritic-build
 just vm-dendritic
 ```

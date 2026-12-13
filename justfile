@@ -20,16 +20,12 @@ version *args:
 check:
 	cargo check --workspace --exclude nixbox
 
-# The desktop front-end is excluded from the workspace-wide recipes: it needs
-# the graphics stack, which only the devenv shell provides. `just gui-ci`
-# covers it.
-
 # Run all tests
 test:
 	cargo nextest run --workspace --exclude nixbox
 
 # Run the terminal UI (debug build)
-run:
+tui:
 	cargo run -p nixbox-tui
 
 # Build the nixbox-cli release binary
@@ -53,29 +49,15 @@ gui-ci:
 fmt:
 	cargo fmt --all
 
-# --all-targets so test code is linted too, matching CI.
-
 # Lint with clippy
 lint:
 	cargo clippy --workspace --exclude nixbox --all-targets -- -D warnings
-
-# Format + lint
-fix: fmt lint
 
 # Remove build artifacts
 clean:
 	cargo clean
 
 # ── Test VM ────────────────────────────────────────────────────────────────────
-
-# Copy a dendritic configuration into this workspace's disposable VM area
-vm-dendritic-seed source:
-	bash vm/dendritic.sh seed {{quote(source)}}
-
-# Exercise the checkout's CLI against that copy; activations build only the VM
-[positional-arguments]
-vm-dendritic-cli *args="--help":
-	devenv shell -- bash vm/dendritic.sh cli "$@"
 
 # Build or boot the copied configuration without switching the host
 vm-dendritic-build:
@@ -107,10 +89,6 @@ vm-preview-build:
 vm-preview:
 	devenv shell -- bash vm/dev.sh run
 
-# Flakes read the git tree, so a file added under vm/ is invisible to the
-# build until it is tracked. `path:.` would sidestep that, at the cost of
-# copying target/ into the store on every build.
-
 # Build the throwaway NixOS test VM
 vm-build:
 	nixos-rebuild build-vm --flake .#nixbox-testvm
@@ -119,19 +97,12 @@ vm-build:
 vm: vm-build
 	./result/bin/run-nixos-vm
 
-# The config dir under ~/.config/nixos is seeded once, by an activation
-# script that skips itself if the directory is already there. Exercising
-# that path needs the old disk gone first.
-
 # Boot the test VM from a clean disk
 vm-fresh: vm-clean vm
 
 # Delete the test VM's disk image and build result
 vm-clean:
 	rm -f nixos.qcow2 result
-
-# --no-link because vm-build and vm own ./result: without it a bare vm-test
-# leaves the check's output there and `just vm` boots the wrong thing.
 
 # Run the automated VM check
 vm-test:
