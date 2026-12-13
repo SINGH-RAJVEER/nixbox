@@ -1,0 +1,29 @@
+name: Master source
+
+on:
+  pull_request:
+    branches:
+      - master
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+
+permissions: {}
+
+jobs:
+  source:
+    name: Require dev as the source branch
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the source branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if test "$HEAD_REF" != dev || test "$HEAD_REPO" != "$BASE_REPO"; then
+            echo "::error::Only pull requests from dev can merge into master, so every change ships in a nightly first."
+            exit 1
+          fi
