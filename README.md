@@ -1,6 +1,6 @@
 # NixBox
 
-NixBox is a desktop package manager for NixOS and Home Manager, with a terminal UI and a plain command line over the same engine. It searches the nixpkgs revision locked by your configuration, writes selected packages into generated Nix modules, imports those modules into your configuration, and runs the matching rebuild command. After `nixbox-cli profile setup`, installs and removals update an independent package profile instead, without rebuilding.
+NixBox is a desktop package manager for NixOS and Home Manager, with a GUI, TUI and a CLI over the same engine.
 
 ## What it does
 
@@ -28,18 +28,8 @@ NixBox has three independently installed interfaces. Each package installs only 
 | `nixbox-tui` | `nixbox` | opens the terminal UI |
 | `nixbox-cli` | `nixbox-cli` | shows CLI help |
 
-On Linux, install the desktop GUI from the flake to get its native libraries and runtime wrapper without configuring a build environment. The package includes a desktop entry and icon for application menus:
-
 ```sh
 nix profile install github:SINGH-RAJVEER/nixbox
-```
-
-The CLI is a separate installation. Installing the GUI does not provide terminal commands, and installing the TUI provides only `nixbox`; the CLI package provides only `nixbox-cli`. No package includes both interfaces or intercepts terminal commands. The GUI's Settings > Terminal applications shows flake installation commands for the TUI and CLI. See [Terminal applications](docs/TERMINAL_APPS.md).
-
-The GUI is also published to crates.io. Its default Cargo installation is a small launcher that runs the matching flake package, so it needs Nix with flakes enabled but no graphics development libraries:
-
-```sh
-cargo install nixbox
 ```
 
 For the terminal UI, or the command line with no interface at all, install the sibling packages instead:
@@ -49,17 +39,7 @@ cargo install nixbox-tui   # installs the nixbox command
 cargo install nixbox-cli
 ```
 
-Previously published Cargo releases such as `0.5.1` still install the CLI as `nb`. The updated flake installs it as `nixbox-cli`.
-
-[Latest stable](https://github.com/SINGH-RAJVEER/nixbox/releases/latest) uses semantic release versions. [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) is the rolling prerelease for builds from `dev`. It shows the build's UTC timestamp, a link to the exact source tag for pinned Nix installs, and the Cargo install version. Follow the timestamp link for the current source. GitHub's automatic archives on the rolling page use the fixed `nightly` tag.
-
 The flake defaults to the stable GUI on Linux and the stable TUI on macOS. Select `#nixbox`, `#nixbox-tui`, or `#nixbox-cli` for stable, and add `-nightly` to the output name to build from the checkout or exact nightly tag.
-
-Run NixBox directly from its flake:
-
-```sh
-nix run github:SINGH-RAJVEER/nixbox
-```
 
 Add NixBox to another flake:
 
@@ -90,8 +70,6 @@ For a standalone Home Manager configuration, add the same input and include its 
 })
 ```
 
-Here `nixbox` is the flake input available in the enclosing `outputs` function. `.default` is the desktop GUI on Linux and the terminal UI on macOS. Use `.nixbox-tui` for the terminal UI, which installs the `nixbox` command, or `.nixbox-cli` for the command line, which installs `nixbox-cli`.
-
 The flake also exports `overlays.default`, which adds `pkgs.nixbox`, `pkgs.nixbox-tui`, and `pkgs.nixbox-cli`:
 
 ```nix
@@ -100,24 +78,6 @@ environment.systemPackages = [ pkgs.nixbox ];
 ```
 
 Supported flake package systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`. The desktop GUI is built for the Linux systems only.
-
-Nix builds reuse compiled dependency artifacts after application source edits. Installation packages build separately from their test checks. The public [NixBox binary cache](docs/TROUBLESHOOTING.md#using-the-binary-cache) can supply matching builds without local compilation; downstream NixOS configurations must enable its cache and verification key explicitly.
-
-NixBox's flake packages build with every core Nix allows, including test compilation. On a machine with little RAM, cap the package with `(nixbox.packages.${pkgs.stdenv.hostPlatform.system}.default.override { buildJobs = 2; })`, or `pkgs.nixbox.override { buildJobs = 2; }` when using the overlay. The Cargo launcher inherits your Nix settings. To cap direct native Cargo installs, use `cargo install nixbox --features native --locked --jobs 2`; the same `--jobs` option applies to `nixbox-tui` and `nixbox-cli`. See [build resource limits](docs/TROUBLESHOOTING.md#builds-use-too-much-memory) for tuning and the distinction between package and system-wide limits.
-
-## Run
-
-```sh
-nixbox-gui
-```
-
-Run `nixbox-gui` or use the desktop entry for the GUI, and `nixbox` for the terminal UI. Install `nixbox-cli` separately for the `nixbox-cli` command. All interfaces share the engine, settings, and managed files.
-
-## First run
-
-NixBox reads the packages in the configured Home Manager and NixOS entry files, scans them for other package declarations, restores queued work from `~/.config/nixbox/state.json`, and starts preparing the package catalog. If the catalog cache does not match the locked nixpkgs revision, Nix evaluates the full package set once. Later searches use the cache without starting Nix.
-
-Installing a package edits the entry file before the rebuild starts. NixBox does not roll back that edit if the rebuild fails, so the file continues to describe the requested state and the failure remains visible on the next launch.
 
 ## Documentation
 
@@ -181,14 +141,6 @@ nixbox-cli completions fish > ~/.config/fish/completions/nixbox-cli.fish
 | `--no-rebuild`       | write the configuration but skip the rebuild or profile update   |
 | `-y`, `--yes`        | do not ask before changing the configuration                     |
 
-Anything that changes your configuration asks first. Without a terminal to ask at, it refuses unless you pass `--yes`, so a script can never trigger a rebuild by accident. `--target` and `--channel` never touch `settings.json` — only `nixbox-cli config set` does.
-
-The configuration is always written before the rebuild starts. If a rebuild fails or you interrupt it with Ctrl-C, your files already hold the change: fix the problem and run the `nixbox-cli apply` command the failure message names to finish.
-
-Every front-end shares `~/.config/nixbox/state.json`. `nixbox-cli resume` picks up a rebuild that was killed partway, or applies a batch you queued in an interface and never ran; `--dry-run` shows it first and `--discard` throws it away.
-
-Every command above is available under `nixbox-cli`. The independently installed GUI and TUI do not accept CLI subcommands.
-
 ### Exit codes
 
 | code | meaning                                                      |
@@ -199,17 +151,6 @@ Every command above is available under `nixbox-cli`. The independently installed
 | 3    | the configuration was written but the rebuild failed          |
 
 Structured output goes to stdout and progress to stderr, so `nixbox-cli list --json | jq` works while a rebuild is streaming.
-
-## Development
-
-Use the pinned devenv shell so Cargo, Rust, Nix, and Clippy come from one toolchain:
-
-```sh
-devenv shell
-just ci
-```
-
-See the [development guide](docs/DEVELOPMENT.md) for repository layout, commands, tests, lint policy, Nix packaging, Jujutsu usage, and release preparation.
 
 ## License
 
