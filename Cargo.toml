@@ -22,10 +22,10 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.4"
 edition = "2024"
 authors = ["Rajveer Singh"]
-license = "Apache-2.0"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/SINGH-RAJVEER/nixbox"
 homepage = "https://github.com/SINGH-RAJVEER/nixbox"
 readme = "README.md"

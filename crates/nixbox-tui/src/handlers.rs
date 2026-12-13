@@ -307,7 +307,7 @@ fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 		SettingsPage::Target => TARGETS.len(),
 		SettingsPage::Channel => CHANNELS.len(),
 		SettingsPage::NixIndent => NIX_INDENTS.len(),
-		SettingsPage::Telemetry => 3,
+		SettingsPage::Telemetry => 5,
 		SettingsPage::TelemetryPreview => nixbox_core::telemetry::preview()
 			.unwrap_or_default()
 			.lines()
@@ -350,7 +350,6 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 				.position(|choice| choice.selected(&app.session.engine.config))
 				.unwrap_or(0),
 			SettingsPage::Telemetry => usize::from(app.session.engine.config.telemetry.enabled),
-
 			SettingsPage::NixIndent => {
 				let format = app.session.engine.config.nix_format;
 				NIX_INDENTS
@@ -400,31 +399,33 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	}
 	if app.settings_page == SettingsPage::TelemetryPreview {
 		app.settings_page = SettingsPage::Telemetry;
-		app.settings_cursor = 2;
+		app.settings_cursor = 4;
 		return;
 	}
 	if app.settings_page == SettingsPage::Telemetry {
-		if app.settings_cursor == 2 {
+		if app.settings_cursor == 4 {
 			app.settings_page = SettingsPage::TelemetryPreview;
 			app.settings_cursor = 0;
 			app.status = "Synthetic example. Nothing collected or sent. Esc returns.".into();
 			return;
 		}
-		let enabled = app.settings_cursor == 1;
-		if !enabled {
-			app.session.telemetry.disable();
-		}
-		app.status =
-			match nixbox_core::telemetry::set_enabled(&mut app.session.engine.config, enabled) {
-				Ok(()) => {
-					app.session.telemetry.refresh();
-					format!(
-						"Basic usage data: {}.",
-						nixbox_core::telemetry::status_label(app.session.engine.config.telemetry)
-					)
-				}
-				Err(error) => format!("Saving telemetry preference failed: {error}"),
-			};
+		use nixbox_core::telemetry::{self, TelemetryCategory};
+		let category = match app.settings_cursor {
+			2 => Some(TelemetryCategory::AppStarts),
+			3 => Some(TelemetryCategory::ActivationOutcomes),
+			_ => None,
+		};
+		let saved = app.session.engine.config.telemetry;
+		let enabled = category.map_or(app.settings_cursor == 1, |category| {
+			!category.enabled(saved)
+		});
+		app.status = match app.session.set_telemetry_preference(category, enabled) {
+			Ok(()) => format!(
+				"Usage data: {}.",
+				telemetry::status_label(app.session.engine.config.telemetry)
+			),
+			Err(error) => format!("Saving telemetry preference failed: {error}"),
+		};
 		return;
 	}
 
@@ -541,7 +542,7 @@ fn close_settings_page(app: &mut App) {
 	}
 	if app.settings_page == SettingsPage::TelemetryPreview {
 		app.settings_page = SettingsPage::Telemetry;
-		app.settings_cursor = 2;
+		app.settings_cursor = 4;
 		return;
 	}
 	if app.repository.busy && app.settings_page == SettingsPage::Telemetry {

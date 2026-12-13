@@ -6,9 +6,22 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 - Choose tabs or spaces, the space width, and the blank-line limit for generated Nix code. New inline profile and Home Manager PATH imports follow the saved style. Package and settings edits in existing modules follow the surrounding code.
 - Keep managed packages, flake outputs, and package options in their existing configuration files. The Experimental settings section and the CLI offer a verified migration preview.
-- Added experimental Quick install, under Experimental settings, shared by the GUI, the TUI, and `nb` (`nb config set quick-install`). With it on, installing or removing a nixpkgs or flake package in any of them writes the configuration and changes your own profile with `nix profile` instead of rebuilding. **Sync system** in the GUI, `s` on the TUI Building tab, or `nb sync` rebuilds later and removes the temporary profile entries. `--rebuild` makes one `nb` command rebuild straight away. See [Quick install](QUICK_INSTALL.md).
+- Added experimental Quick install, under Experimental settings, shared by the GUI, the TUI, and `nixbox-cli` (`nixbox-cli config set quick-install`). With it on, installing or removing a nixpkgs or flake package in any of them writes the configuration and changes your own profile with `nix profile` instead of rebuilding. **Sync system** in the GUI, `s` on the TUI Building tab, or `nixbox-cli sync` rebuilds later and removes the temporary profile entries. `--rebuild` makes one `nixbox-cli` command rebuild straight away. See [Quick install](QUICK_INSTALL.md).
+
+## 0.5.4 - 2026-12-13
+
 - [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) shows the current nightly build's UTC timestamp and exact installation tag.
 - Stable flake packages use the unsuffixed names and nightly packages use the `-nightly` suffix. The CLI command and flake app are both called `nixbox-cli`.
+- NixBox is now licensed under GPL-3.0-or-later instead of Apache-2.0. Versions up to and including 0.5.3 remain available under Apache-2.0.
+
+## 0.5.3 - 2026-12-10
+
+- Keyboard shortcuts moved to their own Settings subpage. In the GUI, **Settings > Keyboard shortcuts > Edit shortcuts** opens the shortcut editor, and Esc returns to Settings. The TUI settings menu has a new **Shortcuts** entry listing the terminal key bindings for the current input mode.
+- The GUI flake package retries with bundled Lavapipe, a CPU Vulkan driver, when the system graphics driver cannot start the first window. Pass `--software-rendering` to start in software mode directly.
+
+## 0.5.2 - 2026-12-05
+
+- Added separate app-start and rebuild-outcome telemetry controls in the GUI, TUI, and CLI. Fresh installs count app starts by default, rebuild outcomes require opt-in, and the master switch disables both. Existing opt-outs stay off.
 
 ## 0.5.1 - 2026-12-02
 
