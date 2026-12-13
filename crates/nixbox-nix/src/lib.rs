@@ -9,6 +9,7 @@ pub mod inline;
 pub mod manifest;
 pub mod nix_log;
 pub mod options;
+pub mod preflight;
 pub mod scan;
 pub mod search;
 pub mod settings;
