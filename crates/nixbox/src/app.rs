@@ -1561,7 +1561,7 @@ impl NixboxApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use gpui_kit::component::Root;
 	use gpui_kit::test::TestWindowExt as _;
 	use gpui_kit::{AppContext as _, TestAppContext, px, size};
@@ -1575,6 +1575,60 @@ mod tests {
 	use nixbox_nix::search::SearchHit;
 
 	use super::{NixboxApp, Page, StepKind, expand_home};
+
+	pub(crate) fn open(
+		cx: &mut TestAppContext,
+		mut config: Config,
+		home: Manifest,
+		dimensions: gpui_kit::Size<gpui_kit::Pixels>,
+	) -> (
+		gpui_kit::Entity<NixboxApp>,
+		gpui_kit::WindowHandle<Root>,
+		tokio::runtime::Runtime,
+	) {
+		cx.update(gpui_kit::init);
+		cx.update(super::bind_keys);
+		// A real flake would start an async preflight on the undriven runtime.
+		config.config_dir.get_or_insert_with(|| {
+			std::env::temp_dir().join(format!("nixbox-gui-test-{}", std::process::id()))
+		});
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.expect("runtime");
+		let (session, build_rx) = Session::new(Engine::from_parts(
+			config,
+			home,
+			Manifest::default(),
+			Vec::new(),
+		));
+		let session = session
+			.without_persistence()
+			.with_runtime(runtime.handle().clone());
+		let mut app = None;
+		let handle = cx.open_window(dimensions, |window, cx| {
+			let view = cx
+				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
+			app = Some(view.clone());
+			Root::new(view, window, cx)
+		});
+		(app.expect("view"), handle, runtime)
+	}
+
+	pub(crate) fn open_default(
+		cx: &mut TestAppContext,
+	) -> (
+		gpui_kit::Entity<NixboxApp>,
+		gpui_kit::WindowHandle<Root>,
+		tokio::runtime::Runtime,
+	) {
+		open(
+			cx,
+			Config::default(),
+			Manifest::default(),
+			size(px(1180.), px(760.)),
+		)
+	}
 
 	#[test]
 	fn typed_paths_expand_a_leading_tilde() {
@@ -1590,28 +1644,7 @@ mod tests {
 
 	#[gpui_kit::test]
 	async fn package_results_appear_replace_and_clear_in_the_window(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let mut app = None;
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
-		});
-		let app = app.expect("view");
+		let (app, handle, _runtime) = open_default(cx);
 		let hit = |attr: &str| SearchHit {
 			attr: attr.into(),
 			pname: attr.into(),
@@ -1650,26 +1683,7 @@ mod tests {
 
 	#[gpui_kit::test]
 	async fn zoom_keys_scale_the_window_and_survive_theme_changes(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		cx.update(super::bind_keys);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			Root::new(view, window, cx)
-		});
+		let (_app, handle, _runtime) = open_default(cx);
 		let window = handle.into();
 		let rem = |cx: &mut TestAppContext| {
 			cx.update_window(window, |_, window, cx| {
@@ -1705,32 +1719,9 @@ mod tests {
 
 	#[gpui_kit::test]
 	async fn every_page_renders_with_data_and_while_building(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
 		let mut home = Manifest::default();
 		home.packages.insert("ripgrep".into());
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			home,
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-
-		let mut app = None;
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
-		});
-		let app = app.expect("view");
-
+		let (app, handle, _runtime) = open(cx, Config::default(), home, size(px(1180.), px(760.)));
 		cx.update_window(handle.into(), |_, window, cx| {
 			app.update(cx, |app, cx| {
 				app.set_page(Page::Settings, window, cx);
@@ -1970,29 +1961,7 @@ mod tests {
 
 	#[gpui_kit::test]
 	async fn tab_labels_and_the_repository_panes_render(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let mut app = None;
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
-		});
-		let app = app.expect("view");
-
+		let (app, handle, _runtime) = open_default(cx);
 		let mut widths = Vec::new();
 		for labels in TabLabels::ALL {
 			cx.update_window(handle.into(), |_, window, cx| {

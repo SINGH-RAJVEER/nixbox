@@ -151,6 +151,7 @@ with subtest("the separately installed CLI owns terminal commands"):
 	# than assuming the independently installed interfaces include commands.
 	cli = machine.succeed("su -l tester -c 'nixbox-cli --help'")
 	assert "Usage: nixbox-cli" in cli, cli
+	assert "Usage: nb " in machine.succeed("su -l tester -c 'nb'")
 	assert "no user interface" in cli, cli
 	# A bare invocation shows help instead of opening an interface. The TUI
 	# owns `nixbox`, so `nixbox-cli` must not try to fall back to it.

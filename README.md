@@ -26,7 +26,7 @@ NixBox has three independently installed interfaces. Each package installs only 
 | ------- | ------- | ------------------------ |
 | `nixbox` | `nixbox-gui` | opens the desktop GUI |
 | `nixbox-tui` | `nixbox` | opens the terminal UI |
-| `nixbox-cli` | `nixbox-cli` | shows CLI help |
+| `nixbox-cli` | `nixbox-cli`, `nb` | shows CLI help |
 
 ```sh
 nix profile install github:SINGH-RAJVEER/nixbox
@@ -95,7 +95,7 @@ Supported flake package systems are `x86_64-linux`, `aarch64-linux`, and `aarch6
 
 ## CLI
 
-Install the CLI separately with `nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli`. `nixbox-cli` shows help without arguments and never opens a GUI or TUI. It has no `--gui` or `--tui` option.
+Install the CLI separately with `nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli`. Run `nb` or `nixbox-cli` for help. Both accept the same commands and neither opens a GUI or TUI.
 
 ```sh
 nixbox-cli search ripgrep            # search the configured channel

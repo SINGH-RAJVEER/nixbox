@@ -40,7 +40,7 @@ The workspace uses Rust edition 2024 and contains seven crates. The dependency d
 | `nixbox-core` | The headless engine: the `Op` every front-end queues, the persisted `state.json` format, manifest mutation, import wiring, external-package scanning, flake input and output installation, rebuild command selection and privilege escalation, the NixOS settings browser's curated pages, namespace tree, search, editor groups, and edit locks, structured rebuild progress (`progress.rs`), and the `Session` that drives queued ops through rebuilds for the interactive front-ends. Reports progress through a `Reporter` rather than writing to a terminal. | `nixbox-config`, `nixbox-nix`. |
 | `nixbox-cmd` | CLI command parsing, non-interactive commands, rendering, and tracing. Used only by the CLI package. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
 | `nixbox-tui` | Independently installed terminal UI, installing the `nixbox` command, with its own interface argument parser, event loop, and session. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix`. |
-| `nixbox-cli` | Independently installed CLI, installing only `nixbox-cli`. | `nixbox-cmd`. |
+| `nixbox-cli` | Independently installed CLI providing `nixbox-cli` and `nb`. | `nixbox-cmd`. |
 | `nixbox` | Desktop package installing `nixbox-gui`. The default Cargo build is a Nix launcher; `native` builds the GUI and askpass helper. No CLI commands. | `nixbox-config`, `nixbox-core`, `nixbox-nix` with `native`. |
 
 The crates.io publish order is `nixbox-config`, `nixbox-nix`, `nixbox-core`, `nixbox-cmd`, `nixbox-tui`, `nixbox-cli`, then `nixbox`. `nixbox-nix` reads its formatting style from `nixbox-config`, the only leaf. The engine sits on both libraries, the command tree sits on the engine, and only the CLI sits on the command tree. GUI and TUI use the engine directly.
@@ -51,7 +51,7 @@ The GUI, TUI, and CLI are independent installs. Neither UI depends on `nixbox-cm
 
 Nothing the command line needs lives in the UI crate: the theme names the settings file accepts are declared in `nixbox-config` and the persisted-state format in `nixbox-core`, each with a test in the UI crate asserting the two stay in step.
 
-The GUI owns `nixbox-gui`, the TUI owns `nixbox`, and the CLI owns `nixbox-cli`. Their names do not collide in one profile. The CLI entry point passes `CARGO_BIN_NAME` to `run_from` for usage, completions, and hints.
+The GUI owns `nixbox-gui`, the TUI owns `nixbox`, and the CLI owns `nixbox-cli` and `nb`. Both CLI commands pass `CARGO_BIN_NAME` to `run_from` for usage, completions, and hints.
 
 Every front-end goes through the same engine, so a change applied by `nixbox-cli install`, in the TUI, or in the GUI takes the identical code path. The TUI and the GUI also share the `Session`, so queue batching, rebuild cancellation, the build log, and recovery behave the same in both. The engine is also what keeps `state.json` compatible between them: the queue holds `nixbox_core::Op` values verbatim, and the TUI's `QueuedOp` is a re-export of that type rather than a parallel definition.
 

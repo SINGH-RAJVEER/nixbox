@@ -348,18 +348,16 @@ impl NixboxApp {
 mod tests {
 	use std::sync::Arc;
 
-	use gpui_kit::component::Root;
 	use gpui_kit::test::TestWindowExt as _;
-	use gpui_kit::{AppContext as _, TestAppContext, px, size};
-	use nixbox_config::{Config, Target};
-	use nixbox_core::{Engine, Op, Session};
-	use nixbox_nix::manifest::Manifest;
+	use gpui_kit::{AppContext as _, TestAppContext};
+	use nixbox_config::Target;
+	use nixbox_core::Op;
 	use nixbox_nix::options::{OptionEntry, OptionKind, OptionSet};
 	use nixbox_nix::settings::SettingValue;
 	use serde_json::Value;
 
 	use super::OptionsView;
-	use crate::app::{NixboxApp, Page};
+	use crate::app::Page;
 
 	fn entry(path: &str, kind: OptionKind, value: Value) -> OptionEntry {
 		OptionEntry {
@@ -379,30 +377,7 @@ mod tests {
 
 	#[gpui_kit::test]
 	async fn options_page_renders_and_applies_staged_edits_as_one_op(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-
-		let mut app = None;
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
-		});
-		let app = app.expect("view");
-
+		let (app, handle, _runtime) = crate::app::tests::open_default(cx);
 		let mut locked = entry("programs.git.enable", OptionKind::Bool, Value::Bool(true));
 		locked.defined_in = vec!["configuration.nix".into()];
 		let set = OptionSet {

@@ -192,16 +192,21 @@ impl Manifest {
 	}
 }
 
-pub struct ManagedFile {
+pub type ManagedFile = ManagedSource<Manifest>;
+pub type ManagedFlakeFile = ManagedSource<FlakeManifest>;
+
+pub struct ManagedSource<M> {
+	kind: std::marker::PhantomData<M>,
 	path: PathBuf,
 	format: NixFormat,
 	home: Option<bool>,
 	module: Option<crate::dendritic::EditableModule>,
 }
 
-impl ManagedFile {
+impl<M: Default> ManagedSource<M> {
 	pub fn new(path: impl Into<PathBuf>) -> Self {
 		Self {
+			kind: std::marker::PhantomData,
 			path: path.into(),
 			format: NixFormat::default(),
 			home: None,
@@ -227,6 +232,7 @@ impl ManagedFile {
 
 	pub fn in_module(module: crate::dendritic::EditableModule, home: bool) -> Self {
 		Self {
+			kind: std::marker::PhantomData,
 			path: module.path().to_path_buf(),
 			format: NixFormat::default(),
 			home: Some(home),
@@ -244,53 +250,54 @@ impl ManagedFile {
 		self.module.is_some() || !crate::inline::is_generated(&self.path)
 	}
 
-	pub fn load(&self) -> Result<Manifest> {
+	fn read(
+		&self,
+		inline: fn(&crate::inline::Doc, bool) -> M,
+		generated: fn(&str) -> M,
+	) -> Result<M> {
 		if let Some(module) = &self.module {
-			return Ok(crate::inline::load_packages(
-				&module.read()?,
-				self.home.unwrap_or(false),
-			));
+			return Ok(inline(&module.read()?, self.home.unwrap_or(false)));
 		}
 		if !self.path.exists() {
-			return Ok(Manifest::default());
+			return Ok(M::default());
 		}
 		let raw = fs::read_to_string(&self.path)
 			.with_context(|| format!("reading {}", self.path.display()))?;
 		if self.is_inline() {
 			let doc = crate::inline::Doc::parse(&raw);
 			let home = self.home.unwrap_or_else(|| crate::inline::infer_home(&doc));
-			return Ok(crate::inline::load_packages(&doc, home));
+			return Ok(inline(&doc, home));
 		}
-		Ok(parse(&raw))
+		Ok(generated(&raw))
+	}
+}
+
+impl ManagedFile {
+	pub fn load(&self) -> Result<Manifest> {
+		self.read(crate::inline::load_packages, parse)
 	}
 
 	pub fn write_home_manager(&self, manifest: &Manifest) -> Result<()> {
-		if let Some(module) = &self.module {
-			return module.edit(false, |doc| {
-				crate::inline::edit_packages(doc, true, manifest, &self.format)
-			});
-		}
-		if self.is_inline() {
-			return crate::inline::write_packages(&self.path, true, manifest, &self.format);
-		}
-		self.write(render_home_manager(
-			manifest,
-			&ManagedFlakeFile::new(&self.path).load()?,
-		))
+		self.write_target(manifest, true)
 	}
 
 	pub fn write_nixos(&self, manifest: &Manifest) -> Result<()> {
+		self.write_target(manifest, false)
+	}
+
+	fn write_target(&self, manifest: &Manifest, home: bool) -> Result<()> {
 		if let Some(module) = &self.module {
 			return module.edit(false, |doc| {
-				crate::inline::edit_packages(doc, false, manifest, &self.format)
+				crate::inline::edit_packages(doc, home, manifest, &self.format)
 			});
 		}
 		if self.is_inline() {
-			return crate::inline::write_packages(&self.path, false, manifest, &self.format);
+			return crate::inline::write_packages(&self.path, home, manifest, &self.format);
 		}
-		self.write(render_nixos(
+		self.write(rendered_module(
 			manifest,
 			&ManagedFlakeFile::new(&self.path).load()?,
+			home,
 		))
 	}
 
@@ -300,104 +307,34 @@ impl ManagedFile {
 	}
 }
 
-pub struct ManagedFlakeFile {
-	path: PathBuf,
-	format: NixFormat,
-	home: Option<bool>,
-	module: Option<crate::dendritic::EditableModule>,
-}
-
 impl ManagedFlakeFile {
-	pub fn new(path: impl Into<PathBuf>) -> Self {
-		Self {
-			path: path.into(),
-			format: NixFormat::default(),
-			home: None,
-			module: None,
-		}
-	}
-
-	/// See [`ManagedFile::scoped`].
-	#[must_use]
-	pub fn scoped(mut self, home: bool) -> Self {
-		self.home = Some(home);
-		self
-	}
-
-	/// Formats generated output in `format`.
-	#[must_use]
-	pub fn with_format(mut self, format: NixFormat) -> Self {
-		self.format = format;
-		self
-	}
-
-	pub fn in_module(module: crate::dendritic::EditableModule, home: bool) -> Self {
-		Self {
-			path: module.path().to_path_buf(),
-			format: NixFormat::default(),
-			home: Some(home),
-			module: Some(module),
-		}
-	}
-
-	pub fn path(&self) -> &Path {
-		&self.path
-	}
-
-	fn is_inline(&self) -> bool {
-		self.module.is_some() || !crate::inline::is_generated(&self.path)
-	}
-
 	pub fn load(&self) -> Result<FlakeManifest> {
-		if let Some(module) = &self.module {
-			return Ok(crate::inline::load_flakes(
-				&module.read()?,
-				self.home.unwrap_or(false),
-			));
-		}
-		if !self.path.exists() {
-			return Ok(FlakeManifest::default());
-		}
-		let raw = fs::read_to_string(&self.path)
-			.with_context(|| format!("reading {}", self.path.display()))?;
-		if self.is_inline() {
-			let doc = crate::inline::Doc::parse(&raw);
-			let home = self.home.unwrap_or_else(|| crate::inline::infer_home(&doc));
-			return Ok(crate::inline::load_flakes(&doc, home));
-		}
-		Ok(parse_flakes(&raw))
+		self.read(crate::inline::load_flakes, parse_flakes)
 	}
 
 	/// Updates flake outputs while preserving the nixpkgs entries and profile
 	/// wiring in the same package module.
 	pub fn write_home_manager(&self, manifest: &FlakeManifest, mode: PackageMode) -> Result<()> {
-		if let Some(module) = &self.module {
-			return module.edit(!manifest.outputs().is_empty(), |doc| {
-				crate::inline::edit_flakes(doc, true, manifest, mode)
-			});
-		}
-		if self.is_inline() {
-			return crate::inline::write_flakes(&self.path, true, manifest, mode);
-		}
-		let managed = ManagedFile::new(&self.path).with_format(self.format);
-		let mut packages = managed.load()?;
-		packages.mode = mode;
-		managed.write(render_home_manager(&packages, manifest))
+		self.write_target(manifest, mode, true)
 	}
 
 	pub fn write_nixos(&self, manifest: &FlakeManifest, mode: PackageMode) -> Result<()> {
+		self.write_target(manifest, mode, false)
+	}
+
+	fn write_target(&self, manifest: &FlakeManifest, mode: PackageMode, home: bool) -> Result<()> {
 		if let Some(module) = &self.module {
 			return module.edit(!manifest.outputs().is_empty(), |doc| {
-				crate::inline::edit_flakes(doc, false, manifest, mode)
+				crate::inline::edit_flakes(doc, home, manifest, mode)
 			});
 		}
 		if self.is_inline() {
-			return crate::inline::write_flakes(&self.path, false, manifest, mode);
+			return crate::inline::write_flakes(&self.path, home, manifest, mode);
 		}
 		let managed = ManagedFile::new(&self.path).with_format(self.format);
 		let mut packages = managed.load()?;
 		packages.mode = mode;
-		managed.write(render_nixos(&packages, manifest))
+		managed.write(rendered_module(&packages, manifest, home))
 	}
 
 	/// Marks a hand-written `input#package` line in the user's own file as
