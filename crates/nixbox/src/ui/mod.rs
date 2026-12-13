@@ -14,6 +14,7 @@ mod repository;
 pub(crate) mod settings;
 mod terminal_apps;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -176,6 +177,33 @@ impl NixboxApp {
 			})
 	}
 
+	fn open_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let app = cx.entity().downgrade();
+		let remedies = self.session.remedies();
+		let error = self.session.last_error.clone().unwrap_or_default();
+		window.open_dialog(cx, move |dialog, _, _| {
+			let actions = remedies.iter().cloned().enumerate().map(|(index, remedy)| {
+				let app = app.clone();
+				Button::new(("recovery-action", index))
+					.label(remedy.label())
+					.on_click(move |_, window, cx| {
+						window.close_dialog(cx);
+						if let Some(app) = app.upgrade() {
+							app.update(cx, |this, cx| {
+								this.apply_recovery(remedy.clone(), window, cx)
+							});
+						}
+					})
+			});
+			dialog.title("Rebuild recovery").child(
+				v_flex()
+					.gap_2()
+					.child(div().child(error.clone()))
+					.children(actions),
+			)
+		});
+	}
+
 	fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme();
 		h_flex()
@@ -197,6 +225,16 @@ impl NixboxApp {
 				},
 			))
 			.child(div().flex_1().truncate().child(self.status.clone()))
+			.when(!self.session.remedies().is_empty(), |bar| {
+				bar.child(
+					Button::new("rebuild-recovery")
+						.xsmall()
+						.label("Recovery options")
+						.on_click(
+							cx.listener(|this, _, window, cx| this.open_recovery(window, cx)),
+						),
+				)
+			})
 			.when_some(self.session.last_error.clone(), |bar, error| {
 				bar.child(
 					div()

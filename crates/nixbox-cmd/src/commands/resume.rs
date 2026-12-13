@@ -22,6 +22,11 @@ pub struct ResumeArgs {
 	#[arg(long, conflicts_with_all = ["dry_run", "no_rebuild"])]
 	pub discard: bool,
 
+	/// List recovery actions, or apply the action at INDEX.
+	#[arg(long, num_args = 0..=1, default_missing_value = "0", value_name = "INDEX",
+		conflicts_with_all = ["discard", "dry_run", "no_rebuild"])]
+	pub recovery: Option<usize>,
+
 	#[command(flatten)]
 	pub apply: ApplyOpts,
 }
@@ -47,12 +52,43 @@ pub async fn run(args: &ResumeArgs, global: &GlobalArgs) -> Result<ExitCode> {
 	}
 
 	if args.discard {
+		// Packages a package search or a held-back rebuild left out go back
+		// first; forgetting the record would leave them out for good.
+		if saved.bisect.is_some() || !saved.held_back.is_empty() {
+			let mut engine = global.engine()?;
+			saved.ensure_context(&engine.config).map_err(|error| {
+				error.context(
+					"saved work left packages out of a manifest; discard it with the selection that wrote it, so they go back",
+				)
+			})?;
+			if let Some(bisect) = &saved.bisect
+				&& !bisect.testing.is_empty()
+			{
+				bisect.put_back(&mut engine)?;
+				eprintln!(
+					"Added {} back to the {} manifest.",
+					bisect.testing.join(", "),
+					target_name(bisect.scope)
+				);
+			}
+			nixbox_core::failure::put_back_held(&mut engine, &saved.held_back)?;
+			for held in &saved.held_back {
+				eprintln!(
+					"Added held-back {} back to the {} manifest.",
+					held.package,
+					target_name(held.scope)
+				);
+			}
+		}
 		PersistedState::clear()?;
 		eprintln!("Discarded the saved work.");
 		return Ok(ExitCode::SUCCESS);
 	}
 	let selected = global.engine()?;
 	saved.ensure_context(&selected.config)?;
+	if let Some(index) = args.recovery {
+		return recover(selected, &saved, index, args, global).await;
+	}
 
 	if let Some(error) = &saved.last_error {
 		eprintln!("The previous run reported: {error}");
@@ -151,4 +187,75 @@ fn drop_applied_scope(scope: Target) -> Result<()> {
 	state.pending_queue.retain(|op| op.scope() != scope);
 	state.last_error = None;
 	state.save()
+}
+
+async fn recover(
+	engine: nixbox_core::Engine,
+	saved: &PersistedState,
+	index: usize,
+	args: &ResumeArgs,
+	global: &GlobalArgs,
+) -> Result<ExitCode> {
+	anyhow::ensure!(
+		saved.in_progress.is_none(),
+		"An interrupted rebuild is waiting. Run resume first."
+	);
+	let Some(failure) = saved.last_failure.as_ref() else {
+		eprintln!("No recovery actions are available.");
+		return Ok(ExitCode::SUCCESS);
+	};
+	let scope = failure.scope;
+	let (mut session, mut events) = nixbox_core::Session::new(engine);
+	session = session
+		.with_escalation(nixbox_core::rebuild::Escalation::Terminal)
+		.with_telemetry(global.telemetry.clone());
+	session.restore();
+	let remedies = session.remedies();
+	if index == 0 {
+		if remedies.is_empty() {
+			eprintln!("No recovery actions are available.");
+		}
+		for (index, remedy) in remedies.iter().enumerate() {
+			eprintln!("{}  {}", index + 1, remedy.label());
+		}
+		return Ok(ExitCode::SUCCESS);
+	}
+	let remedy = remedies
+		.into_iter()
+		.nth(index - 1)
+		.ok_or_else(|| anyhow::anyhow!("Recovery action {index} is unavailable."))?;
+	if !crate::apply::confirm(args.apply.yes, scope, &format!("{}?", remedy.label()))? {
+		return Ok(ExitCode::SUCCESS);
+	}
+	session.apply_remedy(remedy).map_err(anyhow::Error::msg)?;
+	let mut exit = ExitCode::SUCCESS;
+	while session.is_building() {
+		let event = tokio::select! {
+			event = events.recv() => event.ok_or_else(|| anyhow::anyhow!("Recovery ended without a result."))?,
+			_ = tokio::signal::ctrl_c() => {
+				session.cancel_build();
+				continue;
+			}
+		};
+		match &event {
+			nixbox_nix::build::BuildEvent::Line(line) => eprintln!("{line}"),
+			nixbox_nix::build::BuildEvent::Nix(log) => {
+				for line in log.plain_lines() {
+					eprintln!("{line}");
+				}
+			}
+			_ => {}
+		}
+		if let Some(ended) = session.on_build_event(event) {
+			exit = match ended {
+				nixbox_core::BuildEnded::Succeeded { .. } => ExitCode::SUCCESS,
+				nixbox_core::BuildEnded::Failed { error, .. } => {
+					eprintln!("{error}");
+					ExitCode::from(crate::apply::EXIT_REBUILD_FAILED)
+				}
+				nixbox_core::BuildEnded::Cancelled { .. } => ExitCode::from(130),
+			};
+		}
+	}
+	Ok(exit)
 }

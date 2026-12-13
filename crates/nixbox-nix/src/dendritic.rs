@@ -532,9 +532,15 @@ impl Layout {
 		ensure!(
 			!entries.iter().any(|(path, _)| path.len() >= 4
 				&& matches_path(&path[..2], &["flake", "modules"])
-				&& ["nixboxPackages", "nixboxSettings", "nixboxHomeIntegration"]
-					.iter()
-					.any(|name| path[3] == *name || path[3].starts_with(&format!("{name}-")))),
+				&& [
+					"nixboxPackages",
+					"nixboxSettings",
+					"nixboxHomeIntegration",
+					"nixboxCustom",
+					"nixboxOverrides",
+				]
+				.iter()
+				.any(|name| path[3] == *name || path[3].starts_with(&format!("{name}-")))),
 			"the configuration already defines a reserved NixBox module name"
 		);
 		let outputs: Vec<_> = entries
@@ -1205,6 +1211,8 @@ impl Layout {
 			"nixbox-home-integration.nix" => (false, "nixboxHomeIntegration"),
 			"nixbox-system-custom.nix" => (false, "nixboxCustom"),
 			"nixbox-home-custom.nix" => (true, "nixboxCustom"),
+			"nixbox-system-overrides.nix" => (false, "nixboxOverrides"),
+			"nixbox-home-overrides.nix" => (true, "nixboxOverrides"),
 			_ => bail!("unsupported dendritic managed file: {name}"),
 		};
 		let suffix = if home || key == "nixboxHomeIntegration" {

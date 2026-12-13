@@ -225,6 +225,9 @@ fn context_keys(app: &App) -> &'static str {
 					"s sync system  u update system  tab/shift-tab tabs  ctrl-s settings"
 				}
 				Tab::Building => "u update system  tab/shift-tab tabs  ctrl-s settings  esc quit",
+				Tab::Queue if !app.session.is_building() && !app.session.queue.is_empty() => {
+					"a apply queue  tab/shift-tab tabs  ctrl-s settings  esc quit"
+				}
 				Tab::Queue => "tab/shift-tab tabs  ctrl-s settings  esc quit",
 				Tab::Vcs => crate::repository::hints(app),
 			}
@@ -279,6 +282,9 @@ fn context_keys(app: &App) -> &'static str {
 				"s sync system  u update system  tab/shift-tab tabs  ctrl-s settings"
 			}
 			Tab::Building => "u update system  tab/shift-tab tabs  ctrl-s settings  esc quit",
+			Tab::Queue if !app.session.is_building() && !app.session.queue.is_empty() => {
+				"a apply queue  tab/shift-tab tabs  ctrl-s settings  esc quit"
+			}
 			Tab::Queue => "tab/shift-tab tabs  ctrl-s settings  esc quit",
 			Tab::Vcs => crate::repository::hints(app),
 		},

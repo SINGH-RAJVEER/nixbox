@@ -151,10 +151,7 @@ pub async fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 					"review with --dry-run --json, then pass --yes to apply this migration"
 				);
 				if let Some(saved) = nixbox_core::PersistedState::load() {
-					anyhow::ensure!(
-						saved.pending_queue.is_empty() && saved.in_progress.is_none(),
-						"finish or discard saved work before migrating managed modules"
-					);
+					saved.ensure_idle("migrating managed modules")?;
 				}
 				nixbox_core::apply_managed_migration(&config, &changes)?;
 			}
@@ -265,10 +262,7 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 		"close-button" => config.close_button = parse_close_button(value)?,
 		"dendritic-detection" => {
 			if let Some(saved) = nixbox_core::PersistedState::load() {
-				anyhow::ensure!(
-					saved.pending_queue.is_empty() && saved.in_progress.is_none(),
-					"finish or discard saved work before changing detection mode"
-				);
+				saved.ensure_idle("changing detection mode")?;
 			}
 			config.dendritic_detection = match value {
 				"true" => true,

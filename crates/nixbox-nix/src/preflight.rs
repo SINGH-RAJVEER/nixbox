@@ -257,6 +257,7 @@ pub async fn package_report(config: &ConfigRef, attrs: &[String]) -> Result<Vec<
 		])
 		.stdout(Stdio::piped())
 		.stderr(Stdio::piped())
+		.kill_on_drop(true)
 		.output()
 		.await
 		.context("running nix eval")?;
@@ -272,16 +273,23 @@ pub async fn package_report(config: &ConfigRef, attrs: &[String]) -> Result<Vec<
 	serde_json::from_slice(&output.stdout).context("reading the package report")
 }
 
-/// Files Home Manager would link into the home directory, relative to it.
-pub async fn home_file_targets(config: &ConfigRef) -> Result<Vec<String>> {
+/// Home directories and enabled file targets for the selected configuration.
+pub async fn home_file_targets(config: &ConfigRef) -> Result<Vec<(PathBuf, Vec<String>)>> {
+	let configs = match config.kind {
+		ConfigKind::Home => format!("[ {}.config ]", config.expr()),
+		ConfigKind::Nixos => format!(
+			"builtins.attrValues ({}.config.home-manager.users or {{ }})",
+			config.expr()
+		),
+	};
 	let expr = format!(
-		"let c = {}.config; in map (f: f.target) (builtins.filter (f: f.enable) (builtins.attrValues c.home.file))",
-		config.expr()
+		"map (c: [ c.home.homeDirectory (map (f: f.target) (builtins.filter (f: f.enable) (builtins.attrValues c.home.file))) ]) ({configs})"
 	);
 	let output = Command::new(nix_program())
 		.args(["eval", "--impure", "--json", "--expr", &expr])
 		.stdout(Stdio::piped())
 		.stderr(Stdio::null())
+		.kill_on_drop(true)
 		.output()
 		.await
 		.context("running nix eval")?;
@@ -297,7 +305,20 @@ pub fn clobbered(home: &Path, targets: &[String]) -> Vec<PathBuf> {
 		.iter()
 		.map(|target| home.join(target))
 		.filter(|path| {
-			std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_symlink())
+			if !path.starts_with(home) || path == home {
+				return false;
+			}
+			match std::fs::read_link(path) {
+				Ok(link) => !link.strip_prefix(STORE).is_ok_and(|relative| {
+					relative.components().next().is_some_and(|entry| {
+						entry
+							.as_os_str()
+							.to_string_lossy()
+							.ends_with("-home-manager-files")
+					})
+				}),
+				Err(_) => std::fs::symlink_metadata(path).is_ok(),
+			}
 		})
 		.collect()
 }

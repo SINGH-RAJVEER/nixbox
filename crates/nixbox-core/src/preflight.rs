@@ -40,9 +40,43 @@ pub async fn install_warnings(
 	scope: Target,
 	attrs: &[String],
 ) -> anyhow::Result<Vec<InstallWarning>> {
-	let target = config_for(&engine.config, scope).await?;
-	let reports = preflight::package_report(&target, attrs).await?;
+	let reports = package_reports(&engine.config, scope, attrs).await?;
 	Ok(warnings_from(engine, scope, &reports))
+}
+
+/// Evaluates package metadata using the selected configuration.
+pub async fn package_reports(
+	config: &Config,
+	scope: Target,
+	attrs: &[String],
+) -> anyhow::Result<Vec<PackageReport>> {
+	tokio::time::timeout(std::time::Duration::from_secs(15), async {
+		let target = config_for(config, scope).await?;
+		preflight::package_report(&target, attrs).await
+	})
+	.await?
+}
+
+/// Merges suggested settings for a single install batch. Multiple insecure
+/// packages extend the same allowlist.
+pub fn merge_fixes(fixes: &mut Vec<OptionChange>, changes: Vec<OptionChange>) {
+	for change in changes {
+		if let Some(existing) = fixes.iter_mut().find(|item| item.path == change.path) {
+			if let (
+				Some(nixbox_nix::SettingValue::StrList(items)),
+				Some(nixbox_nix::SettingValue::StrList(added)),
+			) = (&mut existing.value, change.value)
+			{
+				for item in added {
+					if !items.contains(&item) {
+						items.push(item);
+					}
+				}
+			}
+		} else {
+			fixes.push(change);
+		}
+	}
 }
 
 /// The warnings `reports` call for.

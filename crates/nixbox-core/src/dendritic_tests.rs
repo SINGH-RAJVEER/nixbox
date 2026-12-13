@@ -625,6 +625,49 @@ fn dendritic_packages_profiles_and_flake_modules_round_trip_without_global_argum
 }
 
 #[test]
+fn dendritic_overrides_are_native_modules_that_read_back() {
+	use nixbox_nix::overrides::{Overrides, OverridesFile};
+	use nixbox_nix::preflight::LockedNixpkgs;
+
+	let dir = crate::tests::temp_dir("dendritic-overrides");
+	fixture(&dir);
+	let engine = Engine::with_config(dir.config()).unwrap();
+	let config = engine.config.clone();
+	let native = config.native_modules_dir.clone().unwrap().join("nixbox");
+	let overrides = Overrides {
+		priorities: ["fd".to_string()].into(),
+		pins: [(
+			"zed-editor".to_string(),
+			LockedNixpkgs {
+				owner: "NixOS".into(),
+				repo: "nixpkgs".into(),
+				rev: "ef34".into(),
+				nar_hash: "sha256-x=".into(),
+			},
+		)]
+		.into(),
+	};
+	for scope in [Target::NixosSystem, Target::HomeManager] {
+		let file = OverridesFile::new(config.overrides_file_for(scope));
+		assert!(
+			file.path().starts_with(&native),
+			"{}",
+			file.path().display()
+		);
+		file.write(&overrides, scope == Target::HomeManager, &config.nix_format)
+			.unwrap();
+		let source = std::fs::read_to_string(file.path()).unwrap();
+		assert!(source.contains("flake.modules."), "{source}");
+		assert!(source.contains("nixboxOverrides-h"), "{source}");
+		assert_eq!(file.load().unwrap(), overrides);
+	}
+	let reloaded = Engine::with_config(config).unwrap();
+	for scope in [Target::NixosSystem, Target::HomeManager] {
+		assert!(reloaded.is_tracked("zed-editor", scope));
+	}
+}
+
+#[test]
 fn dendritic_ambiguous_hosts_and_failed_installs_preserve_inputs_and_manifests() {
 	let dir = crate::tests::temp_dir("dendritic-failure");
 	fixture(&dir);
@@ -805,6 +848,38 @@ fn modified_legacy_modules_stop_adoption_without_losing_code() {
 }
 
 #[test]
+fn root_overrides_stop_adoption_while_native_ones_stay() {
+	use nixbox_nix::overrides::{Overrides, OverridesFile};
+
+	let dir = crate::tests::temp_dir("dendritic-overrides-conversion");
+	fixture(&dir);
+	let config = Engine::with_config(dir.config()).unwrap().config;
+	let root = config.config_root();
+	let overrides = Overrides {
+		priorities: ["fd".to_string()].into(),
+		pins: Default::default(),
+	};
+	let native = OverridesFile::new(config.overrides_file_for(Target::HomeManager));
+	native.write(&overrides, true, &config.nix_format).unwrap();
+	let layout = Layout::discover(&root).unwrap().unwrap();
+	layout.plan_managed_migration(false).unwrap();
+
+	let legacy = root.join("nixbox-home-overrides.nix");
+	std::fs::copy(native.path(), &legacy).unwrap();
+	let before = std::fs::read_to_string(&legacy).unwrap();
+	let layout = Layout::discover(&root).unwrap().unwrap();
+	assert!(
+		layout
+			.plan_managed_migration(false)
+			.unwrap_err()
+			.to_string()
+			.contains("pins and priorities")
+	);
+	assert_eq!(std::fs::read_to_string(&legacy).unwrap(), before);
+	assert!(native.path().exists());
+}
+
+#[test]
 fn configuration_picker_lists_targets_and_blocks_switching_with_queued_work() {
 	let dir = crate::tests::temp_dir("dendritic-picker");
 	multiple_targets(&dir);
@@ -826,6 +901,30 @@ fn configuration_picker_lists_targets_and_blocks_switching_with_queued_work() {
 	});
 	assert!(session.select_configuration(&choices[0]).is_err());
 	assert!(choice.selected(&session.engine.config));
+}
+
+#[test]
+fn a_failed_rebuild_does_not_lock_out_another_configuration() {
+	let dir = crate::tests::temp_dir("dendritic-failure-switch");
+	multiple_targets(&dir);
+	let unresolved = Engine::for_interface(dir.config()).unwrap();
+	let choices = crate::configurations::choices(&unresolved.config).unwrap();
+	let (mut session, _events) = crate::Session::new(unresolved);
+	session.select_configuration(&choices[0]).unwrap();
+	let _cancel = session.fake_build(Target::HomeManager, "build");
+	session.on_build_event(nixbox_nix::build::BuildEvent::Finished(Err("boom".into())));
+	assert!(
+		crate::PersistedState::load()
+			.unwrap()
+			.last_failure
+			.is_some()
+	);
+
+	session.select_configuration(&choices[1]).unwrap();
+	assert!(session.last_failure.is_none());
+	assert!(session.last_error.is_none());
+	session.start_rebuild(Target::HomeManager, "rebuild".into());
+	assert!(session.is_building(), "{:?}", session.last_error);
 }
 
 #[test]
