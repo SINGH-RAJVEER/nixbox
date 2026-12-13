@@ -9,9 +9,6 @@ members = [
 	"crates/nixbox-nix",
 	"crates/nixbox-config",
 ]
-# `nixbox` is the desktop front-end and pulls in gpui and the graphics stack,
-# so a plain `cargo build`/`cargo test` leaves it out. Build it with
-# `-p nixbox --features native`.
 default-members = [
 	"crates/nixbox-cli",
 	"crates/nixbox-cmd",
@@ -71,11 +68,9 @@ directories = "5.0"
 futures = "0.3"
 libc = "0.2"
 
-# Keep file/line backtraces without generating full variable debug information.
 [profile.dev]
 debug = "line-tables-only"
 
-# Opt in with `cargo build --profile debugging` for full debugger support.
 [profile.debugging]
 inherits = "dev"
 debug = 2
