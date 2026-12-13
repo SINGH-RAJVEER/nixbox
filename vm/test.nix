@@ -8,9 +8,10 @@
 	nixboxCli,
 	nixpkgsFlake,
 	testers,
+	upgrade ? false,
 }:
 testers.runNixOSTest {
-	name = "nixbox-cli";
+	name = if upgrade then "nixbox-upgrade" else "nixbox-cli";
 
 	node.specialArgs = { inherit nixboxTui nixboxCli nixpkgsFlake; };
 
@@ -18,6 +19,9 @@ testers.runNixOSTest {
 		{ pkgs, ... }:
 		{
 			imports = [ ./host.nix ];
+			# Repeated offline evaluations read tens of thousands of nixpkgs
+			# files. Keep that traffic off the host's virtiofs bridge.
+			virtualisation.useNixStoreImage = true;
 			# Gives the check a terminal to run the TUI in and read it back
 			# from. Kept out of host.nix, which the interactive VM shares.
 			environment.systemPackages = [ pkgs.tmux ];
@@ -35,13 +39,9 @@ testers.runNixOSTest {
 				};
 			# `hello` lets quick install run `nix profile add` without a
 			# substituter.
-			in [ pkgs.hello (profile [ pkgs.coreutils ]) (profile [ pkgs.git pkgs.coreutils ]) ];
+			in [ pkgs.hello (profile [ pkgs.coreutils ]) (profile [ pkgs.coreutils pkgs.git ]) ];
 		};
 
-	# Run upgrade behavior immediately after boot, before the existing CLI
-	# and TUI checks, so fixture failures do not repeat unrelated scenarios.
-	testScript = builtins.replaceStrings
-		[ "machine.wait_for_unit(\"multi-user.target\")\n" ]
-		[ ("machine.wait_for_unit(\"multi-user.target\")\n" + builtins.readFile ./upgrade-test.py + "\n") ]
-		(builtins.readFile ./test-script.py);
+	# Separate guests keep the upgrade profiles out of the CLI and TUI tests.
+	testScript = builtins.readFile (if upgrade then ./upgrade-test.py else ./test-script.py);
 }

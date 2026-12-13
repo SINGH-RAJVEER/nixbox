@@ -64,6 +64,136 @@ pub(crate) fn ensure_adopted(config: &Config, target: Target) -> Result<()> {
 	Ok(())
 }
 
+fn check_imports(config: &Config) -> Result<()> {
+	let root = std::path::absolute(config.config_root())?;
+	nixbox_nix::manifest::check_legacy_imports(
+		&root,
+		&config.main_file_for(Target::HomeManager),
+		&config.main_file_for(Target::NixosSystem),
+	)
+}
+
+fn stage(
+	config: &Config,
+	targets: &[Target],
+	source: &Path,
+) -> Result<(tempfile::TempDir, Vec<FileChange>)> {
+	let root = std::path::absolute(config.config_root())?;
+	let mut changes = Vec::new();
+	let staged = tempfile::Builder::new().prefix("nixbox-adopt-").tempdir()?;
+	let copy = staged.path();
+	copy_tree(source, copy)?;
+	let staged_main = |scope| -> Result<PathBuf> {
+		let source = std::path::absolute(config.main_file_for(scope))?;
+		match within_root(&source, &root) {
+			Ok(relative) => {
+				let path = copy.join(relative);
+				for ancestor in path.ancestors().take_while(|p| *p != copy) {
+					ensure!(
+						!ancestor.is_symlink(),
+						"migration cannot edit symlink {}",
+						source.display()
+					);
+				}
+				Ok(path)
+			}
+			Err(error) if source.exists() => Err(error),
+			Err(_) => Ok(copy.join(match scope {
+				Target::HomeManager => "home.nix",
+				Target::NixosSystem => "configuration.nix",
+			})),
+		}
+	};
+	let before = nix_sources(copy)?;
+	for &target in targets {
+		crate::legacy::fold_scope(
+			copy,
+			&staged_main(Target::HomeManager)?,
+			&staged_main(Target::NixosSystem)?,
+			target,
+		)?;
+	}
+	let mut after = nix_sources(copy)?;
+	for (path, original) in before {
+		if let Some(updated) = after.remove(&path) {
+			if updated != original {
+				changes.push(FileChange {
+					path: root.join(path),
+					before: Some(original),
+					after: Some(updated),
+				});
+			}
+		} else {
+			changes.push(FileChange {
+				path: root.join(path),
+				before: Some(original),
+				after: None,
+			});
+		}
+	}
+	ensure!(
+		after.is_empty(),
+		"the migration attempted to create additional Nix files"
+	);
+	changes.sort_by_key(|change| change.after.is_none());
+	Ok((staged, changes))
+}
+
+/// Verify the final tree for both targets before committing either one.
+async fn upgrade(config: &Config, targets: &[Target]) -> Result<()> {
+	let _journal = crate::vcs::AppliedJournal::acquire(config)?;
+	check_imports(config)?;
+	let root = std::path::absolute(config.config_root())?;
+	let original = tempfile::Builder::new()
+		.prefix("nixbox-original-")
+		.tempdir()?;
+	copy_tree(&root, original.path())?;
+	let (staged, changes) = stage(config, targets, original.path())?;
+	for &target in targets {
+		let main = std::path::absolute(config.main_file_for(target))?;
+		let preview = staged.path().join(within_root(&main, &root)?);
+		let module = Module::read(&preview, target == Target::HomeManager)?;
+		let result = compare(
+			config,
+			target,
+			original.path(),
+			staged.path(),
+			&module.paths(),
+		)
+		.await?;
+		if let Some(reason) = result.refusal() {
+			bail!("cannot migrate {}: {reason}", target.label());
+		}
+	}
+	check_imports(config)?;
+	FileChange::apply_all(&changes)
+}
+
+pub(crate) fn upgrade_on_startup(config: &Config) -> Result<()> {
+	let targets: Vec<_> = [Target::HomeManager, Target::NixosSystem]
+		.into_iter()
+		.filter(|&target| legacy_pending(config, target))
+		.collect();
+	if targets.is_empty() {
+		return Ok(());
+	}
+	crate::configurations::ensure_detection_mode(config)?;
+	// Engine construction is synchronous, including inside a current-thread Tokio runtime.
+	// Only legacy installations need a separate runtime for the Nix subprocesses.
+	std::thread::scope(|scope| {
+		scope
+			.spawn(|| {
+				tokio::runtime::Builder::new_current_thread()
+					.enable_all()
+					.build()?
+					.block_on(upgrade(config, &targets))
+			})
+			.join()
+			.map_err(|_| anyhow::anyhow!("migration worker stopped unexpectedly"))?
+	})
+	.context("automatic configuration migration failed; fix the configuration and retry")
+}
+
 /// Maps the edited configuration and prepares any legacy-file adoption on a copy.
 pub async fn plan(config: &Config, target: Target, evaluate: bool) -> Result<Plan> {
 	ensure!(config.config_migration, DISABLED);
@@ -75,65 +205,13 @@ pub async fn plan(config: &Config, target: Target, evaluate: bool) -> Result<Pla
 	let main_file = std::path::absolute(config.main_file_for(target))?;
 	let relative = within_root(&main_file, &root)?;
 	let home = target == Target::HomeManager;
-	let mut changes = Vec::new();
-	let mut scratch = None;
-	if legacy_pending(config, target) {
-		let staged = tempfile::Builder::new().prefix("nixbox-adopt-").tempdir()?;
-		let copy = staged.path();
-		copy_tree(&root, copy)?;
-		let staged_main = |scope| -> Result<PathBuf> {
-			let source = std::path::absolute(config.main_file_for(scope))?;
-			match within_root(&source, &root) {
-				Ok(relative) => {
-					let path = copy.join(relative);
-					for ancestor in path.ancestors().take_while(|p| *p != copy) {
-						ensure!(
-							!ancestor.is_symlink(),
-							"migration cannot edit symlink {}",
-							source.display()
-						);
-					}
-					Ok(path)
-				}
-				Err(error) if source.exists() => Err(error),
-				Err(_) => Ok(copy.join(match scope {
-					Target::HomeManager => "home.nix",
-					Target::NixosSystem => "configuration.nix",
-				})),
-			}
-		};
-		let before = nix_sources(copy)?;
-		crate::legacy::fold_scope(
-			copy,
-			&staged_main(Target::HomeManager)?,
-			&staged_main(Target::NixosSystem)?,
-			target,
-		)?;
-		let mut after = nix_sources(copy)?;
-		for (path, original) in before {
-			if let Some(updated) = after.remove(&path) {
-				if updated != original {
-					changes.push(FileChange {
-						path: root.join(path),
-						before: Some(original),
-						after: Some(updated),
-					});
-				}
-			} else {
-				changes.push(FileChange {
-					path: root.join(path),
-					before: Some(original),
-					after: None,
-				});
-			}
-		}
-		ensure!(
-			after.is_empty(),
-			"the migration attempted to create additional Nix files"
-		);
-		changes.sort_by_key(|change| change.after.is_none());
-		scratch = Some(staged);
-	}
+	let (scratch, changes) = if legacy_pending(config, target) {
+		check_imports(config)?;
+		let (staged, changes) = stage(config, &[target], &root)?;
+		(Some(staged), changes)
+	} else {
+		(None, Vec::new())
+	};
 	let preview_root = scratch
 		.as_ref()
 		.map_or(root.as_path(), tempfile::TempDir::path);
@@ -320,15 +398,29 @@ pub async fn verify(config: &Config, target: Target, plan: &Plan) -> Result<Veri
 		})
 		.collect::<Result<Vec<_>>>()?;
 	FileChange::apply_all(&changes)?;
-	let before_query = query(config, target, before).await?;
-	let after_query = query(config, target, after).await?;
-	let paths = plan.checked_paths();
-	let (before, after) = tokio::join!(
-		fetch_build(&before_query, &paths, EVALUATION_TIMEOUT),
-		fetch_build(&after_query, &paths, EVALUATION_TIMEOUT)
-	);
-	let before = before.context("evaluating the current configuration")?;
-	let after = after.context("evaluating the migrated configuration")?;
+	compare(config, target, &before, &after, &plan.checked_paths()).await
+}
+
+async fn compare(
+	config: &Config,
+	target: Target,
+	before: &Path,
+	after: &Path,
+	paths: &[Vec<String>],
+) -> Result<Verification> {
+	let before_query =
+		tokio::time::timeout(EVALUATION_TIMEOUT, query(config, target, before.to_owned()))
+			.await
+			.context("timed out selecting the configuration")??;
+	let mut after_query = before_query.clone();
+	after_query.root = after.to_owned();
+	// NixOS evaluations can each consume several GiB. Run them in sequence.
+	let before = fetch_build(&before_query, paths, EVALUATION_TIMEOUT)
+		.await
+		.context("evaluating the current configuration")?;
+	let after = fetch_build(&after_query, paths, EVALUATION_TIMEOUT)
+		.await
+		.context("evaluating the migrated configuration")?;
 	Ok(Verification { before, after })
 }
 
@@ -365,6 +457,7 @@ pub fn apply(config: &Config, plan: &Plan) -> Result<()> {
 		bail!("nothing to migrate");
 	}
 	let _guard = crate::vcs::AppliedJournal::acquire(config)?;
+	check_imports(config)?;
 	FileChange::apply_all(&plan.changes)?;
 	for change in plan.changes.iter().filter(|change| change.after.is_some()) {
 		crate::engine::git_track(&change.path, &mut crate::SilentReporter);
@@ -511,6 +604,33 @@ fn describe(entry: &PlannedEntry) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[tokio::test]
+	async fn startup_keeps_both_targets_when_the_second_module_has_hand_edits() {
+		let dir = crate::tests::temp_dir("migration-atomic");
+		let config = dir.config();
+		let home = config.main_file_for(Target::HomeManager);
+		let original = "{ ... }: { imports = [ ./nixbox-home-packages.nix ]; }";
+		fs::write(&home, original).unwrap();
+		let legacy = config.legacy_managed_file_for(Target::HomeManager);
+		let mut manifest = nixbox_nix::Manifest::default();
+		manifest.add("hello");
+		nixbox_nix::ManagedFile::new(&legacy)
+			.write_home_manager(&manifest)
+			.unwrap();
+		fs::write(config.main_file_for(Target::NixosSystem), "{ ... }: {}").unwrap();
+		let system = config.legacy_settings_file_for(Target::NixosSystem);
+		let edited = "{ ... }: { services.openssh.enable = true; }";
+		fs::write(&system, edited).unwrap();
+		let error = upgrade_on_startup(&config).unwrap_err();
+		assert!(
+			format!("{error:#}").contains("unrecognised edits"),
+			"{error:#}"
+		);
+		assert_eq!(fs::read_to_string(home).unwrap(), original);
+		assert!(legacy.exists());
+		assert_eq!(fs::read_to_string(system).unwrap(), edited);
+	}
 
 	#[test]
 	fn preview_adopts_legacy_packages_in_place_and_refuses_a_stale_write() {

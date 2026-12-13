@@ -112,7 +112,7 @@ Using the shell matters on NixOS because a Rustup toolchain can retain linker wr
 | `just vm` | Build and boot the test VM. |
 | `just vm-fresh` | Boot the test VM from a clean disk. |
 | `just vm-clean` | Delete the test VM's disk image and build result. |
-| `just vm-test` | Run the automated VM check. |
+| `just vm-test` | Run the KVM guest checks that CI runs on pull requests to `dev` and `master`. |
 
 The pre-commit gate is:
 
@@ -203,7 +203,12 @@ A handful of settings in `vm/guest.nix` are what make the guest usable, and none
 
 `vm/guest.nix` is shared by the outer VM and the copy seeded inside it. A rebuild started in the guest stops any unit the new configuration does not declare, so the two have to agree about `virtualisation` or the switch would unmount the Nix store out from under itself.
 
-`just vm-test` boots the same machine headless and drives it with the NixOS test driver. Those VMs have no network, so it covers what works offline: `status`, `doctor`, `scan`, `migrate`, `list`, `remove`, `apply`, `config`, the confirmation guard, `--dry-run`, and — because the guest registry pins nixpkgs to a store path — `search` and `install` as far as the managed file. It also drives the TUI's options panel through tmux: opening `git`'s options, staging and applying `programs.git.lfs.enable`, checking the settings module, its import, and Git tracking, confirming that `nix eval` reads the value back, and unsetting it again. A real rebuild is the one thing it cannot do, since anything outside the system closure would have to come from a substituter, so `just vm` is where the `install`/`migrate`/`remove` round trip gets exercised against an actual `nixos-rebuild switch`.
+`just vm-test` runs two offline KVM guests, one at a time. Pull requests to `dev` and `master` run the same checks. To rerun just one, use `nix build -L --no-link .#checks.x86_64-linux.upgrade` or replace `upgrade` with `cli`.
+
+- `upgrade` starts with legacy Home Manager and NixOS modules. It checks that unsafe imports and changed evaluations block deletion, previews a migration, then tests automatic adoption, package edits and real profile builds.
+- `cli` checks the seeded configuration, package operations, quick installs and flake edits. It drives the TUI in tmux, sets `programs.git.lfs.enable` in `configuration.nix`, checks the value with `nix eval` and unsets it again.
+
+The guests use the pinned nixpkgs and preloaded closures. Use `just vm` for an interactive `nixos-rebuild switch` that needs additional downloads.
 
 Only `nixos-rebuild build-vm` is ever used here; it builds and never activates, so your own system is untouched. Do not run `nixos-rebuild switch` against `.#nixbox-testvm` — that would apply the test machine's configuration, passwordless sudo and all, to your host.
 

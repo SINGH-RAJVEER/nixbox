@@ -300,6 +300,10 @@ pub fn retire_modules(modules: &[&Path], sources: &[PathBuf]) -> Result<Vec<Path
 }
 
 fn collect_sources(path: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
+	collect_nix(path, files, false)
+}
+
+fn collect_nix(path: &Path, files: &mut BTreeSet<PathBuf>, preflight: bool) -> Result<()> {
 	let metadata = match fs::symlink_metadata(path) {
 		Ok(metadata) => metadata,
 		Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -307,6 +311,10 @@ fn collect_sources(path: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
 	};
 	if metadata.is_symlink() {
 		if path.extension().is_some_and(|extension| extension == "nix") {
+			if preflight {
+				files.insert(path.to_path_buf());
+				return Ok(());
+			}
 			// Replacing a symlink or skipping one of its imports could leave
 			// a configuration referring to the file about to be deleted.
 			let source = fs::read_to_string(path)?;
@@ -322,8 +330,17 @@ fn collect_sources(path: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
 	if metadata.is_dir() {
 		for entry in fs::read_dir(path)? {
 			let entry = entry?;
-			if !entry.file_name().to_string_lossy().starts_with('.') {
-				collect_sources(&entry.path(), files)?;
+			let name = entry.file_name();
+			let include = if preflight {
+				!matches!(
+					name.to_str(),
+					Some(".git" | ".jj" | ".devenv" | ".direnv" | "node_modules" | "target")
+				)
+			} else {
+				!name.to_string_lossy().starts_with('.')
+			};
+			if include {
+				collect_nix(&entry.path(), files, preflight)?;
 			}
 		}
 	} else if path.extension().is_some_and(|extension| extension == "nix") {
@@ -334,19 +351,21 @@ fn collect_sources(path: &Path, files: &mut BTreeSet<PathBuf>) -> Result<()> {
 
 fn resolved(path: &Path) -> PathBuf {
 	let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-	path.canonicalize().unwrap_or_else(|_| {
-		let mut normalized = PathBuf::new();
-		for component in path.components() {
-			match component {
-				Component::CurDir => {}
-				Component::ParentDir => {
-					normalized.pop();
-				}
-				component => normalized.push(component.as_os_str()),
+	path.canonicalize().unwrap_or_else(|_| normalized(&path))
+}
+
+fn normalized(path: &Path) -> PathBuf {
+	let mut result = PathBuf::new();
+	for component in path.components() {
+		match component {
+			Component::CurDir => {}
+			Component::ParentDir => {
+				result.pop();
 			}
+			component => result.push(component.as_os_str()),
 		}
-		normalized
-	})
+	}
+	result
 }
 
 fn literal_path(node: &SyntaxNode, directory: &Path) -> Option<PathBuf> {
@@ -496,6 +515,180 @@ pub(crate) fn atomic_write(path: &Path, content: &str) -> Result<()> {
 	result.with_context(|| format!("writing {}", path.display()))
 }
 
+fn legacy_paths(root: &Path, home: bool) -> [PathBuf; 5] {
+	let scope = if home { "home" } else { "system" };
+	["packages", "flakes", "settings", "profile", "integration"]
+		.map(|kind| root.join(format!("nixbox-{scope}-{kind}.nix")))
+}
+
+fn import_list(node: &SyntaxNode) -> bool {
+	if !node.parent().is_some_and(|p| p.kind() == Kind::NODE_LIST) {
+		return false;
+	}
+	node.ancestors()
+		.find(|p| p.kind() == Kind::NODE_ATTRPATH_VALUE)
+		.and_then(|binding| binding.children().next())
+		.and_then(|attr| attr.children().last())
+		.is_some_and(|key| {
+			matches!(
+				super::unquote(&key.to_string()).as_str(),
+				"imports" | "modules"
+			)
+		})
+}
+
+fn stays_in_copy(root: &Path, directory: &Path, path: &Path) -> bool {
+	let mut cursor = directory.to_path_buf();
+	path.components().all(|part| {
+		match part {
+			Component::ParentDir => {
+				cursor.pop();
+			}
+			Component::CurDir => {}
+			Component::Normal(name) => cursor.push(name),
+			_ => return false,
+		}
+		cursor.starts_with(root) && !cursor.is_symlink()
+	})
+}
+
+fn module_candidate(node: &SyntaxNode, target: &Path) -> bool {
+	target.extension().is_some_and(|ext| ext == "nix")
+		|| target.is_dir()
+		|| import_list(node)
+		|| node.parent().is_some_and(|p| {
+			p.kind() == Kind::NODE_APPLY
+				&& p.children()
+					.next()
+					.is_some_and(|f| matches!(f.to_string().as_str(), "import" | "builtins.import"))
+		})
+}
+
+/// Check the original tree before copying it. An import escaping the copy
+/// can still evaluate successfully against a module we are about to delete.
+pub fn check_legacy_imports(root: &Path, home_main: &Path, nixos_main: &Path) -> Result<()> {
+	let root = root
+		.canonicalize()
+		.with_context(|| format!("resolving {}", root.display()))?;
+	let mut legacy = BTreeSet::new();
+	for path in legacy_paths(&root, true)
+		.into_iter()
+		.chain(legacy_paths(&root, false).into_iter().take(4))
+	{
+		if path.is_symlink() || path.try_exists()? {
+			ensure!(
+				path.symlink_metadata()?.is_file(),
+				"{} is not a regular generated file",
+				path.display()
+			);
+			legacy.insert(path);
+		}
+	}
+	if legacy.is_empty() {
+		return Ok(());
+	}
+	let mut sources = BTreeSet::new();
+	collect_nix(&root, &mut sources, true)?;
+	// A source can be reachable both normally and through an absolute path.
+	// Check both routes, even if the ordinary route was visited first.
+	let mut pending: Vec<_> = sources.into_iter().map(|path| (path, true)).collect();
+	for main in [home_main, nixos_main] {
+		pending.push((std::path::absolute(main)?, true));
+	}
+	let mut seen = BTreeSet::new();
+	while let Some((mut file, staged)) = pending.pop() {
+		if file.is_dir() {
+			file.push("default.nix");
+		}
+		if !file
+			.try_exists()
+			.with_context(|| format!("checking {}", file.display()))?
+		{
+			continue;
+		}
+		let real = file
+			.canonicalize()
+			.with_context(|| format!("resolving {}", file.display()))?;
+		if legacy.contains(&real) {
+			ensure!(
+				file == real && staged,
+				"replace symlink or indirect reference {} to {} before migration",
+				file.display(),
+				real.display()
+			);
+			continue;
+		}
+		let staged = staged
+			&& file == real
+			&& file.extension().is_some_and(|ext| ext == "nix")
+			&& file.strip_prefix(&root).is_ok_and(|relative| {
+				relative.iter().all(|part| {
+					!part.to_string_lossy().starts_with('.')
+						&& part != "target"
+						&& part != "node_modules"
+				})
+			});
+		if !seen.insert((real.clone(), staged)) || !real.is_file() {
+			continue;
+		}
+		let source = fs::read_to_string(&real)
+			.with_context(|| format!("checking imports in {}", file.display()))?;
+		let parsed = rnix::Root::parse(&source);
+		let directory = real.parent().context("missing source directory")?;
+		for node in parsed.syntax().descendants().filter(|node| {
+			matches!(
+				node.kind(),
+				Kind::NODE_PATH_REL
+					| Kind::NODE_PATH_ABS
+					| Kind::NODE_PATH_HOME
+					| Kind::NODE_PATH_SEARCH
+					| Kind::NODE_STRING
+			)
+		}) {
+			let text = node.to_string();
+			if !matches!(node.kind(), Kind::NODE_PATH_REL | Kind::NODE_PATH_ABS)
+				|| node.children().next().is_some()
+			{
+				for module in &legacy {
+					let name = module
+						.file_name()
+						.and_then(|n| n.to_str())
+						.context("missing module name")?;
+					ensure!(
+						!text.contains(name),
+						"cannot verify reference to {} in {}; use a literal relative import before migration",
+						module.display(),
+						file.display()
+					);
+				}
+				continue;
+			}
+			let path = directory.join(&text);
+			let target = normalized(&path);
+			let local = staged && stays_in_copy(&root, directory, Path::new(&text));
+			let resolved = resolved(&path);
+			let alias_target = normalized(&file.with_file_name(&text));
+			if legacy.contains(&resolved)
+				|| legacy.contains(&target)
+				|| legacy.contains(&alias_target)
+			{
+				ensure!(
+					local && target == resolved && import_list(&node) && parsed.errors().is_empty(),
+					"cannot safely rewrite {text} in {}; move the reference into a literal relative imports or modules list under {} before migration",
+					file.display(),
+					root.display()
+				);
+			} else if module_candidate(&node, &target) {
+				if alias_target != target {
+					pending.push((alias_target, false));
+				}
+				pending.push((target, local));
+			}
+		}
+	}
+	Ok(())
+}
+
 /// Fold a conventional target's generated modules into the supplied files.
 pub fn fold_inline_scope(
 	root: &Path,
@@ -506,9 +699,7 @@ pub fn fold_inline_scope(
 	use super::{PackageMode, rendered_home_integration, rendered_profile_module};
 	use crate::inline::{self, Doc};
 
-	let scope = if home { "home" } else { "system" };
-	let paths = ["packages", "flakes", "settings", "profile", "integration"]
-		.map(|kind| root.join(format!("nixbox-{scope}-{kind}.nix")));
+	let paths = legacy_paths(root, home);
 	let mut legacy = BTreeMap::new();
 	for (index, path) in paths.iter().enumerate() {
 		if index == 4 && !home {
@@ -544,6 +735,7 @@ pub fn fold_inline_scope(
 			})?;
 		let mut doc = Doc::parse(&main_source);
 		let mut desired = inline::load_packages(&doc, home);
+		let new_home_list = home && doc.find_list("home.packages")?.is_none();
 		let mut flakes = inline::load_flakes(&doc, home);
 		let mut adopt_flakes = false;
 		if let Some(source) = legacy.get(&0) {
@@ -573,6 +765,21 @@ pub fn fold_inline_scope(
 			verify_generated(source, &[rendered_profile_module(home)], &paths[3])?;
 			desired.mode = PackageMode::Profile;
 		}
+		// Nix merges list definitions from sibling modules in reverse import
+		// order. Preserve it when combining the two old lists into one.
+		let flakes_first = adopt_flakes
+			&& legacy.contains_key(&0)
+			&& legacy.contains_key(&1)
+			&& rnix::Root::parse(&original)
+				.syntax()
+				.descendants()
+				.filter(import_list)
+				.filter_map(|node| literal_path(&node, main.parent()?))
+				.find(|path| *path == paths[0] || *path == paths[1])
+				.is_some_and(|first| first == paths[0]);
+		if flakes_first {
+			inline::edit_flakes(&mut doc, home, &flakes, desired.mode)?;
+		}
 		if legacy.contains_key(&0) || legacy.contains_key(&3) {
 			inline::edit_packages(
 				&mut doc,
@@ -581,19 +788,25 @@ pub fn fold_inline_scope(
 				&nixbox_config::NixFormat::default(),
 			)?;
 		}
-		if adopt_flakes {
+		if adopt_flakes && !flakes_first {
 			inline::edit_flakes(&mut doc, home, &flakes, desired.mode)?;
+		}
+		// Home Manager merges imported packages before its default XDG tools.
+		// Moving the list into home.nix otherwise changes the activation derivation.
+		if new_home_list && let Some(list) = doc.find_list("home.packages")? {
+			doc.lines[list.open.0].insert_str(list.open.1, "lib.mkBefore ");
+			doc.ensure_args(&["lib"])?;
 		}
 		if let Some(source) = legacy.get(&2) {
 			let incoming = crate::settings::parse(source);
 			verify_generated(source, &[crate::settings::render(&incoming)], &paths[2])?;
-			let mut settings = inline::load_settings(&doc);
+			let mut settings = inline::conventional::load(&doc.render());
 			for (key, value) in incoming.values {
 				settings.values.entry(key).or_insert(value);
 			}
-			inline::edit_settings(&mut doc, &settings)?;
+			doc = Doc::parse(&inline::conventional::render(&doc, Some(&settings))?);
 		}
-		updates.insert(main.to_path_buf(), (original, doc.render()));
+		updates.insert(main.to_path_buf(), (original, doc.nested()));
 	}
 
 	if let Some(source) = legacy.get(&4) {
@@ -615,7 +828,7 @@ pub fn fold_inline_scope(
 			};
 			let mut doc = Doc::parse(&updated);
 			doc.set_inline_import("home-integration", &enabled, true)?;
-			updates.insert(nixos_main.to_path_buf(), (original, doc.render()));
+			updates.insert(nixos_main.to_path_buf(), (original, doc.nested()));
 		}
 	}
 
@@ -737,6 +950,134 @@ mod tests {
 		flakes.add_package("owner/tools".into(), "extra".into());
 		flakes.inputs.insert("owner/tools".into(), "tools".into());
 		flakes
+	}
+
+	#[test]
+	fn preflight_follows_external_directories_and_cycles_without_writing() {
+		let fixture = Fixture::new("preflight-sibling");
+		let root = fixture.0.join("config");
+		let sibling = fixture.0.join("shared");
+		fs::create_dir(&root).unwrap();
+		fs::create_dir(&sibling).unwrap();
+		let home = root.join("home.nix");
+		let system = root.join("configuration.nix");
+		let legacy = root.join("nixbox-home-settings.nix");
+		let external = sibling.join("more.nix");
+		fs::write(&legacy, "{}").unwrap();
+		fs::write(
+			&home,
+			"{ imports = [ ../shared ./nixbox-home-settings.nix ]; }",
+		)
+		.unwrap();
+		fs::write(
+			sibling.join("default.nix"),
+			format!("import {}", external.display()),
+		)
+		.unwrap();
+		fs::write(&external, "{ imports = [ ./. ]; }").unwrap();
+		check_legacy_imports(&root, &home, &system).unwrap();
+		let original = "{ imports = [ ./. ../config/nixbox-home-settings.nix ]; }";
+		fs::write(&external, original).unwrap();
+		let err = check_legacy_imports(&root, &home, &system).unwrap_err();
+		assert!(err.to_string().contains("more.nix"));
+		assert_eq!(fs::read_to_string(&external).unwrap(), original);
+		assert_eq!(fs::read_to_string(&legacy).unwrap(), "{}");
+	}
+
+	#[test]
+	fn preflight_requires_relocatable_literal_imports() {
+		let fixture = Fixture::new("preflight-paths");
+		let root = &fixture.0;
+		let system = root.join("configuration.nix");
+		let home = root.join("home.nix");
+		let legacy = root.join("nixbox-system-profile.nix");
+		fs::write(&legacy, "{}").unwrap();
+		for reference in [
+			legacy.display().to_string(),
+			"\"${./.}/nixbox-system-profile.nix\"".into(),
+			"./${name}/nixbox-system-profile.nix".into(),
+			format!(
+				"../{}/nixbox-system-profile.nix",
+				root.file_name().unwrap().to_string_lossy()
+			),
+		] {
+			fs::write(&system, format!("{{ imports = [ {reference} ]; }}")).unwrap();
+			let err = check_legacy_imports(root, &home, &system).unwrap_err();
+			assert!(err.to_string().contains("configuration.nix"), "{err}");
+		}
+		let nested = root.join("host");
+		fs::create_dir(&nested).unwrap();
+		fs::write(
+			nested.join("default.nix"),
+			"{ host.modules = [ ../nixbox-system-profile.nix ]; }",
+		)
+		.unwrap();
+		fs::write(
+			&system,
+			"{ imports = [ ./host ]; } # ./nixbox-system-profile.nix",
+		)
+		.unwrap();
+		check_legacy_imports(root, &home, &system).unwrap();
+		fs::write(
+			&system,
+			format!("{{ imports = [ {} ]; }}", nested.display()),
+		)
+		.unwrap();
+		assert!(check_legacy_imports(root, &home, &system).is_err());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn preflight_rejects_hidden_importers_and_symlink_aliases() {
+		let fixture = Fixture::new("preflight-links");
+		let root = &fixture.0;
+		let home = root.join("home.nix");
+		let system = root.join("configuration.nix");
+		let legacy = root.join("nixbox-home-integration.nix");
+		fs::write(&legacy, "{}").unwrap();
+		let hidden = root.join(".hidden.nix");
+		fs::write(&hidden, "{ imports = [ ./nixbox-home-integration.nix ]; }").unwrap();
+		fs::write(&system, "{ imports = [ ./.hidden.nix ]; }").unwrap();
+		assert!(
+			check_legacy_imports(root, &home, &system)
+				.unwrap_err()
+				.to_string()
+				.contains(".hidden.nix")
+		);
+		fs::remove_file(hidden).unwrap();
+		std::os::unix::fs::symlink(&legacy, root.join("alias")).unwrap();
+		fs::write(&system, "{ imports = [ ./alias ]; }").unwrap();
+		assert!(
+			check_legacy_imports(root, &home, &system)
+				.unwrap_err()
+				.to_string()
+				.contains("alias")
+		);
+	}
+
+	#[test]
+	fn folding_settings_merges_nested_options_and_groups_unrelated_paths() {
+		use crate::settings::{SettingValue, SettingsManifest};
+		let fixture = Fixture::new("nested-settings");
+		let root = &fixture.0;
+		let home = root.join("home.nix");
+		let legacy = root.join("nixbox-home-settings.nix");
+		let mut incoming = SettingsManifest::default();
+		incoming.apply(
+			&["programs".into(), "git".into(), "enable".into()],
+			Some(&SettingValue::Bool(true)),
+		);
+		fs::write(&legacy, crate::settings::render(&incoming)).unwrap();
+		fs::write(
+			&home,
+			"{\n  imports = [ ./nixbox-home-settings.nix ];\n  programs.git = { userName = \"me\"; };\n  home.username = \"me\";\n  home.stateVersion = \"25.05\";\n}\n",
+		)
+		.unwrap();
+		assert!(fold_inline_scope(root, &home, &root.join("configuration.nix"), true).unwrap());
+		let output = fs::read_to_string(home).unwrap();
+		assert!(output.contains("programs.git = {\n    userName = \"me\";\n    enable = true;"));
+		assert!(output.contains("home = {\n    username = \"me\";\n    stateVersion = \"25.05\";"));
+		assert!(!legacy.exists());
 	}
 
 	#[test]
