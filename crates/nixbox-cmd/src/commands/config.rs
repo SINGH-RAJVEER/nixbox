@@ -18,7 +18,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 21] = [
+const KEYS: [&str; 22] = [
 	"channel",
 	"target",
 	"theme",
@@ -31,6 +31,7 @@ const KEYS: [&str; 21] = [
 	"nix-indent-width",
 	"nix-blank-lines",
 	"config-migration",
+	"preflight-eval",
 	"telemetry-enabled",
 	"telemetry-app-starts",
 	"telemetry-activation-outcomes",
@@ -191,6 +192,7 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"nix-indent-width": config.nix_format.indent_width,
 				"nix-blank-lines": config.nix_format.max_blank_lines,
 				"config-migration": config.config_migration,
+				"preflight-eval": config.preflight_eval,
 				"telemetry-enabled": config.telemetry.enabled,
 				"telemetry-app-starts": config.telemetry.app_starts,
 				"telemetry-activation-outcomes": config.telemetry.activation_outcomes,
@@ -299,6 +301,13 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 				_ => bail!("config-migration must be true or false"),
 			};
 		}
+		"preflight-eval" => {
+			config.preflight_eval = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("preflight-eval must be true or false"),
+			};
+		}
 		"config-dir" => {
 			config.config_dir = parse_path(value);
 			config.nixos_host = None;
@@ -345,6 +354,7 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"nix-indent-width" => config.nix_format.indent_width.to_string(),
 		"nix-blank-lines" => config.nix_format.max_blank_lines.to_string(),
 		"config-migration" => config.config_migration.to_string(),
+		"preflight-eval" => config.preflight_eval.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
 		"telemetry-app-starts" => config.telemetry.app_starts.to_string(),
 		"telemetry-activation-outcomes" => config.telemetry.activation_outcomes.to_string(),
