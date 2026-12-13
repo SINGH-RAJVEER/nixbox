@@ -213,4 +213,6 @@ See the [development guide](docs/DEVELOPMENT.md) for repository layout, commands
 
 ## License
 
-NixBox is licensed under Apache-2.0. See [LICENSE](LICENSE).
+NixBox is licensed under the GNU General Public License, version 3 or (at your option) any later version (GPL-3.0-or-later). See [LICENSE](LICENSE).
+
+Nightly builds published before this change, and stable releases through v0.5.3, remain available under Apache-2.0.
