@@ -14,7 +14,6 @@ in
 	cachix.push = "nixbox";
 
 	packages = [
-		# Build, lint, and test commands.
 		pkgs.bash
 		pkgs.just
 		pkgs.uv
@@ -22,7 +21,6 @@ in
 		pkgs.nixd
 		pkgs.nil
 
-		# Package discovery, rebuilds, and configuration version control.
 		pkgs.nix
 		pkgs.nixos-rebuild
 		pkgs.home-manager
@@ -31,14 +29,12 @@ in
 		pkgs.gh
 		pkgs.openssh
 
-		# Native GUI compilation and desktop-entry validation.
 		pkgs.pkg-config
 		pkgs.fontconfig
 		pkgs.freetype
 		pkgs.desktop-file-utils
 	] ++ guiLibraries;
 
-	# GPUI loads these libraries at runtime rather than linking them.
 	env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath guiLibraries;
 
 	languages.rust = {
