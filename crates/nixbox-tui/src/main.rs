@@ -8,9 +8,9 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(clap::Parser)]
 #[command(
-	version,
+	version = nixbox_config::release_version(),
 	about = "NixBox terminal UI",
-	after_help = "For CLI commands, install separately:\n  nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli\nThen run: nb --help"
+	after_help = "For CLI commands, install separately:\n  nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli\nThen run: nixbox-cli --help"
 )]
 struct Args {
 	#[arg(long, short = 't', value_parser = ["home-manager", "hm", "home", "nixos", "system", "nixos-system"])]

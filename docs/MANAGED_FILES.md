@@ -49,7 +49,7 @@ The editor uses the Nix syntax tree to locate direct bindings in the module body
 
 ## Independent package profiles
 
-`nb profile setup` switches one target into profile mode, and `nb profile teardown` switches it back. Nothing else changes a target's mode: installs, removals and `apply` keep whatever mode the main file is in. A main file that binds `nixbox.packages` is in profile mode; one that does not is in configuration mode. Keeping the mode in the main file rather than in `settings.json` means it travels with the configuration repository to other machines.
+`nixbox-cli profile setup` switches one target into profile mode, and `nixbox-cli profile teardown` switches it back. Nothing else changes a target's mode: installs, removals and `apply` keep whatever mode the main file is in. A main file that binds `nixbox.packages` is in profile mode; one that does not is in configuration mode. Keeping the mode in the main file rather than in `settings.json` means it travels with the configuration repository to other machines.
 
 Setup moves every item of `home.packages` (or `environment.systemPackages`) into a new `nixbox.packages` list in the same file, leaving the original list empty, and imports a profile module:
 
@@ -133,7 +133,7 @@ The activation script sets the profile to `nixbox.profile` whenever the profile 
 - `nixos-rebuild --rollback`, the boot menu, and `home-manager` generation switches restore the matching package set.
 - After `nix flake update`, the rebuild moves the profile to the new nixpkgs.
 
-`nb profile rollback` and `--to` switch the profile's own generations with `nix-env`. That undo lasts until the next install, `apply`, rebuild or reboot: NixOS runs activation scripts at boot, and so does the Home Manager service when Home Manager runs inside NixOS. Each sets the profile from the configuration again.
+`nixbox-cli profile rollback` and `--to` switch the profile's own generations with `nix-env`. That undo lasts until the next install, `apply`, rebuild or reboot: NixOS runs activation scripts at boot, and so does the Home Manager service when Home Manager runs inside NixOS. Each sets the profile from the configuration again.
 
 ### PATH and desktop entries
 
@@ -209,7 +209,7 @@ NixBox treats every top-level line of that exact shape as an option it can edit,
 
 ## Dendritic layouts and imports
 
-For dendritic configurations, NixBox edits the existing classed module of the selected output or user. Shared and computed modules are read-only until there is a unique literal module to edit. Input declarations live in the root flake or in its existing flake-file input set. Preview legacy adoption with `nb config migrate-dendritic --dry-run --json`. See [Dendritic support](DENDRITIC_PLAN.md).
+For dendritic configurations, NixBox edits the existing classed module of the selected output or user. Shared and computed modules are read-only until there is a unique literal module to edit. Input declarations live in the root flake or in its existing flake-file input set. Preview legacy adoption with `nixbox-cli config migrate-dendritic --dry-run --json`. See [Dendritic support](DENDRITIC_PLAN.md).
 
 Conventional profile setup and Home Manager PATH wiring append marked inline imports to the appropriate existing files. Repeating setup keeps the existing entries.
 
@@ -264,11 +264,11 @@ Migrating to the other target removes the dedicated lines from the source target
 
 ## Configuration migration
 
-Enable **Configuration migration** under **Settings → Experimental** in the TUI or GUI, or run `nb config set config-migration true`. The preview shows which declarations NixBox can edit and which expressions it preserves. Already-inline configurations can have an empty write plan.
+Enable **Configuration migration** under **Settings → Experimental** in the TUI or GUI, or run `nixbox-cli config set config-migration true`. The preview shows which declarations NixBox can edit and which expressions it preserves. Already-inline configurations can have an empty write plan.
 
 The legacy migration brings supported NixBox package and settings declarations into the existing target configuration. It also removes obsolete imports and generated files. NixBox compares the resulting evaluation with the original before making changes. A changed build derivation, package set, or compared option blocks the migration. This can happen if folding a list changes its order.
 
-CLI writes require `--yes`. Add `--verify` to compare evaluations during a dry run and `--no-eval` to skip option-type discovery in the preview. Run `nb apply` to activate after a CLI migration. **Migrate and rebuild** starts activation in the TUI and GUI.
+CLI writes require `--yes`. Add `--verify` to compare evaluations during a dry run and `--no-eval` to skip option-type discovery in the preview. Run `nixbox-cli apply` to activate after a CLI migration. **Migrate and rebuild** starts activation in the TUI and GUI.
 
 ## Queue and recovery
 

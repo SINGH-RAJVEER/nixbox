@@ -2,7 +2,7 @@
 //!
 //! Writing happens before the rebuild, deliberately: if the rebuild is
 //! interrupted the files already reflect the intent, so recovering is just
-//! `nb apply`.
+//! `nixbox-cli apply`.
 
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
@@ -120,7 +120,7 @@ pub async fn execute_with(
 		engine.apply(op, &mut reporter)?;
 	}
 	if plan.ops.is_empty() {
-		// `nb apply` rewrites the managed file even with nothing queued,
+		// `nixbox-cli apply` rewrites the managed file even with nothing queued,
 		// so a hand-edited or deleted file is restored before the rebuild.
 		engine.reload()?;
 		let managed = engine.write_manifest(plan.scope)?;
@@ -243,7 +243,7 @@ pub(crate) fn confirm(yes: bool, scope: Target, prompt: &str) -> Result<bool> {
 ///
 /// The configuration is already written by the time this is called, so a
 /// process that dies here leaves files that are correct and a system that has
-/// not been switched. Recording it is what lets `nb resume` — or the TUI —
+/// not been switched. Recording it is what lets `nixbox-cli resume` — or the TUI —
 /// pick that up instead of leaving it to be noticed by accident.
 pub(crate) async fn run_activation(
 	engine: &Engine,

@@ -2,9 +2,9 @@
 
 Quick install makes package changes available without rebuilding the configuration. When it is on, adding or removing a package writes the change to the configuration as usual. Instead of rebuilding, NixBox then changes your own Nix profile with `nix profile`. The configuration is rebuilt later, when you choose **Sync system**.
 
-The GUI, the TUI, and `nb` behave the same way and share what they record, so a quick install made in one is synced by any of them.
+The GUI, the TUI, and `nixbox-cli` behave the same way and share what they record, so a quick install made in one is synced by any of them.
 
-Quick install is experimental: its behaviour may change or it may be removed. It is off by default. Turn it on with the **Quick install** switch under Settings > Experimental in the GUI, the `Quick install` option on the `Experimental` page of the TUI settings menu, or `nb config set quick-install true`. The setting is saved as `quick_install` in `settings.json`.
+Quick install is experimental: its behaviour may change or it may be removed. It is off by default. Turn it on with the **Quick install** switch under Settings > Experimental in the GUI, the `Quick install` option on the `Experimental` page of the TUI settings menu, or `nixbox-cli config set quick-install true`. The setting is saved as `quick_install` in `settings.json`.
 
 ## What runs without a rebuild
 
@@ -43,9 +43,9 @@ Targets whose configuration holds changes that no rebuild has activated yet are 
 
 - the GUI shows a **Sync system** button on the Build and Queue pages, and `s` on those pages runs it
 - the TUI shows the Building tab, marked `(unsynced)`, and `s` on that tab runs a sync
-- `nb status` reports the target as waiting, and `nb sync` runs a sync
+- `nixbox-cli status` reports the target as waiting, and `nixbox-cli sync` runs a sync
 
-A sync switches each unsynced target in turn, the same switch an ordinary package change would have run. Work queued during a sync runs first, and the sync then moves to the next unsynced target. A failed or cancelled rebuild stops the sync. Any successful configuration rebuild of a target syncs it, from any front-end, for example applying options, **Update system**, `nb apply --configuration`, or `nb update`.
+A sync switches each unsynced target in turn, the same switch an ordinary package change would have run. Work queued during a sync runs first, and the sync then moves to the next unsynced target. A failed or cancelled rebuild stops the sync. Any successful configuration rebuild of a target syncs it, from any front-end, for example applying options, **Update system**, `nixbox-cli apply --configuration`, or `nixbox-cli update`.
 
 After a switch succeeds, NixBox removes the profile entries it recorded for that target. The configuration's environment now provides those packages. If the removal fails, the switch still counts as successful and the log names the entries to remove by hand.
 
@@ -53,10 +53,10 @@ After a switch succeeds, NixBox removes the profile entries it recorded for that
 
 If a profile change fails, for example for an unfree package that only the configuration allows, the configuration change stays written. The run reports how many profile changes failed, and the target stays unsynced, so **Sync system** brings in what the profile missed.
 
-`state.json` keeps the unsynced targets and the recorded profile entries between launches. An interrupted quick install is not resumed: its target is already unsynced, and a sync covers it. Unsynced targets are tied to the configuration root, host, and user that wrote them: after you select another configuration, Sync system no longer offers them, so rebuild the original configuration to activate its changes. The recorded profile entries are kept for any selection, because they belong to your profile. `nb resume` points to `nb sync` when changes are waiting, and `nb resume --discard` forgets both.
+`state.json` keeps the unsynced targets and the recorded profile entries between launches. An interrupted quick install is not resumed: its target is already unsynced, and a sync covers it. Unsynced targets are tied to the configuration root, host, and user that wrote them: after you select another configuration, Sync system no longer offers them, so rebuild the original configuration to activate its changes. The recorded profile entries are kept for any selection, because they belong to your profile. `nixbox-cli resume` points to `nixbox-cli sync` when changes are waiting, and `nixbox-cli resume --discard` forgets both.
 
 ## Command line
 
-With quick install on, `nb install`, `nb remove`, and the flake package commands take the same path as the GUI and TUI: they write the configuration, change your profile, and print the `nb sync` command that rebuilds. Pass `--rebuild` to rebuild straight away for one command, for example in a script that needs the system switched when it returns. `--no-rebuild` still writes the configuration without touching the profile.
+With quick install on, `nixbox-cli install`, `nixbox-cli remove`, and the flake package commands take the same path as the GUI and TUI: they write the configuration, change your profile, and print the `nixbox-cli sync` command that rebuilds. Pass `--rebuild` to rebuild straight away for one command, for example in a script that needs the system switched when it returns. `--no-rebuild` still writes the configuration without touching the profile.
 
-`nb sync` rebuilds every unsynced target of the selected configuration, one at a time, and stops at the first failure. It accepts `--dry-run` and `--yes`, and asks first like other commands that rebuild.
+`nixbox-cli sync` rebuilds every unsynced target of the selected configuration, one at a time, and stops at the first failure. It accepts `--dry-run` and `--yes`, and asks first like other commands that rebuild.

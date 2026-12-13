@@ -30,7 +30,7 @@ use crate::state::PersistedState;
 const EVALUATION_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Why every entry point refuses while the experimental setting is off.
-const DISABLED: &str = "configuration migration is experimental; turn it on under Settings > Experimental or with `nb config set config-migration true`";
+const DISABLED: &str = "configuration migration is experimental; turn it on under Settings > Experimental or with `nixbox-cli config set config-migration true`";
 
 /// Directory names never copied into a verification tree.
 const SKIPPED: [&str; 6] = [

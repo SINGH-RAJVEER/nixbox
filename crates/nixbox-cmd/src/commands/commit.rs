@@ -183,7 +183,7 @@ mod tests {
 
 	#[test]
 	fn commit_is_top_level_and_accepts_edit_and_review_flags() {
-		for binary in ["nb"] {
+		for binary in ["nixbox-cli"] {
 			let cli = Cli::try_parse_from([binary, "commit"]).unwrap();
 			assert!(matches!(
 				cli.command,

@@ -44,8 +44,8 @@ in
 		chown -h tester:users /home/tester/.local/bin/nixbox
 		# The other published binary, so the test can prove it behaves the
 		# same on a real machine.
-		ln -sfn ${lib.getExe nixboxCli} /home/tester/.local/bin/nb
-		chown -h tester:users /home/tester/.local/bin/nb
+		ln -sfn ${lib.getExe nixboxCli} /home/tester/.local/bin/nixbox-cli
+		chown -h tester:users /home/tester/.local/bin/nixbox-cli
 
 		if [ ! -e ${configDir}/.git ]; then
 			# Stays root-owned until the commit lands. Activation runs from
