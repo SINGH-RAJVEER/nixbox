@@ -8,7 +8,7 @@
 	};
 	inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 	inputs.stable-source = {
-		url = "github:SINGH-RAJVEER/nixbox/source-v0.5.3";
+		url = "github:SINGH-RAJVEER/nixbox/source-v0.5.4";
 		flake = false;
 	};
 
@@ -42,6 +42,9 @@
 			);
 			isLinux = nixpkgs.lib.hasSuffix "-linux";
 			stableSource = stable-source.outPath;
+			sourceTime = builtins.match "([0-9]{8})([0-9]{6})" (self.lastModifiedDate or "");
+			checkoutStamp =
+				if sourceTime == null then null else "${builtins.elemAt sourceTime 0}T${builtins.elemAt sourceTime 1}Z";
 			channelPackages =
 				pkgs: system:
 				let
@@ -61,8 +64,7 @@
 					in
 					outputs
 					// {
-						"${package}-stable" = stablePackage;
-						"${package}-nightly" = mkNixbox { inherit pkgs package; };
+						"${package}-nightly" = mkNixbox { inherit pkgs package checkoutStamp; };
 						"${package}" = stablePackage;
 					}
 				) { } interfaces;
@@ -77,7 +79,7 @@
 				// {
 					# The stable desktop GUI on Linux, stable TUI on macOS.
 					default =
-						self.packages.${system}.${if isLinux system then "nixbox-stable" else "nixbox-tui-stable"};
+						self.packages.${system}.${if isLinux system then "nixbox" else "nixbox-tui"};
 				}
 			);
 
@@ -92,21 +94,13 @@
 				in
 				{
 					default = app "default" "Run NixBox";
-					nixbox-tui-stable = app "nixbox-tui-stable" "Run the stable NixBox terminal UI";
 					nixbox-tui-nightly = app "nixbox-tui-nightly" "Run the nightly NixBox terminal UI";
-					nixbox-cli-stable = app "nixbox-cli-stable" "Run the stable NixBox command line";
 					nixbox-cli-nightly = app "nixbox-cli-nightly" "Run the nightly NixBox command line";
 					nixbox-tui = app "nixbox-tui" "Run the NixBox terminal UI";
 					nixbox-cli = app "nixbox-cli" "Run the NixBox command line";
-					nb = {
-						type = "app";
-						program = nixpkgs.lib.getExe' self.packages.${system}.nixbox-cli "nb";
-						meta.description = "Run the separately installed NixBox CLI";
-					};
 				}
 				// nixpkgs.lib.optionalAttrs (isLinux system) {
 					nixbox = app "nixbox" "Run the NixBox desktop GUI";
-					nixbox-stable = app "nixbox-stable" "Run the stable NixBox desktop GUI";
 					nixbox-nightly = app "nixbox-nightly" "Run the nightly NixBox desktop GUI";
 				}
 			);
@@ -134,9 +128,9 @@
 				in
 				{
 					# Tests are separate from installation derivations and reuse compiled dependencies.
-					nixbox-tui-stable = self.packages.${system}.nixbox-tui-stable.tests.unit;
+					nixbox-tui = self.packages.${system}.nixbox-tui.tests.unit;
 					nixbox-tui-nightly = self.packages.${system}.nixbox-tui-nightly.tests.unit;
-					nixbox-cli-stable = self.packages.${system}.nixbox-cli-stable.tests.unit;
+					nixbox-cli = self.packages.${system}.nixbox-cli.tests.unit;
 					nixbox-cli-nightly = self.packages.${system}.nixbox-cli-nightly.tests.unit;
 					build-jobs = import ./nix/build-jobs-test.nix {
 						inherit pkgs;
@@ -144,10 +138,10 @@
 					};
 				}
 				// nixpkgs.lib.optionalAttrs (isLinux system) {
-					nixbox-stable = self.packages.${system}.nixbox-stable.tests.unit;
+					nixbox = self.packages.${system}.nixbox.tests.unit;
 					nixbox-nightly = self.packages.${system}.nixbox-nightly.tests.unit;
 					release-channels = import ./nix/release-channels-test.nix {
-						inherit pkgs;
+						inherit pkgs checkoutStamp;
 						packages = self.packages.${system};
 						apps = self.apps.${system};
 						overlay = self.overlays.default pkgs { };

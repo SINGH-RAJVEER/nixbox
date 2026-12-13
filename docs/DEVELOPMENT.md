@@ -32,16 +32,16 @@ The root `Cargo.toml` owns the workspace version, Rust edition, shared metadata,
 | --- | --- | --- |
 | `nixbox` | `nixbox-gui` | desktop GUI |
 | `nixbox-tui` | `nixbox` | terminal UI |
-| `nixbox-cli` | `nb` | CLI commands |
+| `nixbox-cli` | `nixbox-cli` | CLI commands |
 
 Only `nixbox-cli` depends on `nixbox-cmd`. GUI and TUI start their interfaces directly and depend on `nixbox-core` for engine and session behavior. Their local argument parsers accept interface configuration flags, not CLI subcommands. No package launches another interface or installs another package automatically.
 
-The CLI entry point passes its executable name to `nixbox_cmd::run_from`, preserving help text, completions, and recovery hints. Bare `nb` requests help; it does not accept `--gui` or `--tui`. The GUI Settings page includes copyable flake installation commands for the other interfaces.
+The CLI entry point passes its executable name to `nixbox_cmd::run_from`, preserving help text, completions, and recovery hints. Bare `nixbox-cli` requests help; it does not accept `--gui` or `--tui`. The GUI Settings page includes copyable flake installation commands for the other interfaces.
 
 Anything the command line needs belongs below the front-end crates, not in them. Two things moved down for this reason, each with a test in `nixbox-tui` pinning it to its former home:
 
-- `nixbox_config::THEMES` holds the theme names `nb config set theme` validates against. `theme::tests::the_palettes_match_the_names_the_settings_file_accepts` asserts the palettes and the names agree.
-- `nixbox_core::state` holds `PersistedState` and `InProgress`, the `state.json` format that `nb resume` reads. The UI crate re-exports them.
+- `nixbox_config::THEMES` holds the theme names `nixbox-cli config set theme` validates against. `theme::tests::the_palettes_match_the_names_the_settings_file_accepts` asserts the palettes and the names agree.
+- `nixbox_core::state` holds `PersistedState` and `InProgress`, the `state.json` format that `nixbox-cli resume` reads. The UI crate re-exports them.
 
 The Nix flake exposes all three as `packages.nixbox`, `packages.nixbox-tui`, and `packages.nixbox-cli`.
 
@@ -190,7 +190,7 @@ just vm-test    # run the automated check
 just vm-clean   # delete the VM's disk image and build result
 ```
 
-The VM logs in as `tester` (password `tester`, passwordless sudo) with NixBox already on `PATH`. Quit QEMU with `Ctrl-a x`. Inside, `~/.config/nixos` is seeded with a git-tracked flake that exposes `nixosConfigurations.nixos` — which is what NixBox rebuilds — and a `configuration.nix` that declares `hello` by hand, so `nb scan` and `nb migrate` have something to work with. The VM keeps its state in `nixos.qcow2`; delete it for a clean boot.
+The VM logs in as `tester` (password `tester`, passwordless sudo) with NixBox already on `PATH`. Quit QEMU with `Ctrl-a x`. Inside, `~/.config/nixos` is seeded with a git-tracked flake that exposes `nixosConfigurations.nixos` — which is what NixBox rebuilds — and a `configuration.nix` that declares `hello` by hand, so `nixbox-cli scan` and `nixbox-cli migrate` have something to work with. The VM keeps its state in `nixos.qcow2`; delete it for a clean boot.
 
 A handful of settings in `vm/guest.nix` are what make the guest usable, and none of them are optional:
 
@@ -241,13 +241,13 @@ CI builds and tests the selected channel on native x86_64 Linux, aarch64 Linux, 
 The repository flake exports:
 
 - `packages.<system>.nixbox`, the desktop GUI, on Linux systems only. Its wrapper also puts the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`, and it installs a desktop entry and icon.
-- `packages.<system>.nixbox-tui`, which installs the `nixbox` command, and `packages.<system>.nixbox-cli`, which installs `nb`.
-- Explicit `-stable` and `-nightly` variants of every interface package. Unsuffixed names select stable.
+- `packages.<system>.nixbox-tui`, which installs the `nixbox` command, and `packages.<system>.nixbox-cli`, which installs `nixbox-cli`.
+- Unsuffixed stable packages and `-nightly` packages for each interface.
 - `packages.<system>.default`, which is `nixbox` on Linux and `nixbox-tui` on macOS.
-- `apps.<system>.default`, an app for each package, and `apps.<system>.nb` for the separately installed CLI on every supported system.
+- `apps.<system>.default`, an app for each package, and `apps.<system>.nixbox-cli` for the separately installed CLI on every supported system.
 - `overlays.default`, which adds the same stable and nightly package names, with unsuffixed names selecting stable.
 
-Supported systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`. The GUI package installs only `nixbox-gui`; the TUI installs `nixbox`; the CLI installs `nb`. Each executable gets the package's runtime wrapper. The GUI is Linux only, with graphics libraries and a desktop entry. TUI and CLI work on all supported systems. The test VM installs TUI and CLI separately and uses the CLI for scripted commands.
+Supported systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`. The GUI package installs only `nixbox-gui`; the TUI installs `nixbox`; the CLI installs `nixbox-cli`. Each executable gets the package's runtime wrapper. The GUI is Linux only, with graphics libraries and a desktop entry. TUI and CLI work on all supported systems. The test VM installs TUI and CLI separately and uses the CLI for scripted commands.
 
 Useful checks are:
 
@@ -282,9 +282,9 @@ Do not describe a local commit as pushed. Compare `dev`, `master`, and their rem
 
 ## Release preparation
 
-The flake exposes `nixbox-stable`, `nixbox-tui-stable`, and `nixbox-cli-stable` from the locked `stable-source` input, currently the `source-v0.5.3` snapshot of the `0.5.3` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` build this checkout, currently versioned `0.4.6-nightly.20261025`. Matching app and overlay outputs use the same names. The unsuffixed names select stable, and the default package and app select the stable GUI on Linux. The GUI is unavailable on macOS, where the default remains the stable TUI. VM development and automated VM checks use nightly packages to exercise the checkout.
+The flake exposes `nixbox`, `nixbox-tui`, and `nixbox-cli` from the locked `stable-source` input, currently the `source-v0.5.4` snapshot of the `0.5.4` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` use the timestamp from the release or from the source revision when building a Git checkout. Apps and overlays use the same names. The default package and app select the stable GUI on Linux and the stable TUI on macOS. VM development and automated VM checks use nightly packages to exercise the checkout.
 
-Run `nix run .#nixbox-stable` or `nix run .#nixbox-nightly` to choose the GUI channel. Use `nix profile install .#nixbox-cli-nightly` for the nightly CLI. Nightly Cargo GUI launchers select the `nixbox-nightly` output in their exact version tag, so the stable default cannot redirect them to an older GUI.
+Run `nix run .#nixbox` or `nix run .#nixbox-nightly` to choose the GUI channel. Use `nix profile install .#nixbox-cli-nightly` for the nightly CLI. Nightly Cargo GUI launchers select the `nixbox-nightly` output in their exact timestamped tag, so the stable default cannot redirect them to an older GUI.
 
 When promoting a new stable release, first publish an immutable source snapshot with the intended stable Cargo version, then update `inputs.stable-source.url` in `flake.nix` to that snapshot, refresh that input with `nix flake update stable-source`, and update the expected stable version in `nix/release-channels-test.nix`. A separate source tag such as `source-v0.4.6` avoids making the final release tag depend on its own lockfile. The channel check rejects stable publication if the checkout version and pinned stable source version differ. The source input is locked to a revision and content hash. Changing a checkout version does not change which released code the stable outputs build.
 
@@ -293,12 +293,12 @@ Published crates use one version across the workspace. Inside `devenv shell`, se
 ```bash
 just version --stable --version 0.4.5
 just version --nightly
-just version --nightly --version 0.4.6 --date 20261025 --sequence 123
+just version --nightly --version 0.4.6 --stamp 20261025T013000Z --sequence 123
 ```
 
-`--stable` uses a plain semantic version. Without `--version`, it promotes the current nightly base to stable. `--nightly` uses the next patch after a stable version, or keeps the current nightly base, and appends `-nightly.YYYYMMDD` using the UTC date. `--sequence` adds a numeric build identifier. An explicit complete nightly version is accepted for reproducible builds. These flags are unrelated to the configured nixpkgs channel.
+`--stable` uses a plain semantic version. Without `--version`, it promotes the current nightly base to stable. `--nightly` stamps the build in UTC as `YYYYMMDDTHHMMSSZ`. Cargo stores the stamp as a prerelease of the next patch version, or of the existing nightly base. `--sequence` distinguishes builds with the same timestamp. An explicit complete Cargo nightly version is accepted for reproducible builds.
 
-The script updates the root version, every internal dependency requirement, and local `Cargo.lock` entries without changing external dependencies. Nightly internal requirements are exact so published nightly crates use the matching nightly dependencies. The GUI, TUI, and CLI report the compiled Cargo version through `--version`.
+The script updates the root version, every internal dependency requirement, and local `Cargo.lock` entries. Nightly internal requirements are exact so all published workspace crates resolve to the matching build. With `--version`, the GUI, TUI, and CLI show the UTC stamp for a stamped nightly and the semantic version for stable.
 
 Before merging a stable release into `master`:
 
@@ -310,17 +310,19 @@ Before merging a stable release into `master`:
 6. Inspect the Jujutsu diff and commit only the intended release files.
 7. Merge the verified `dev` commit into `master` through the project's normal review workflow.
 
-`.github/workflows/publish.yml` runs on pushes and pull requests for `master` and `dev`. A preparation job chooses stable for `master` and nightly for `dev`. For nightly builds it uses the source commit's UTC date and workflow run number, then every check and publish job applies that exact version. Both identifiers stay fixed across retries. The preparation job rejects nightly manifests on `master` until explicitly promoted with `--stable`.
+`.github/workflows/publish.yml` runs on pushes and pull requests for `master` and `dev`. A preparation job chooses stable for `master` and nightly for `dev`. For nightly builds it uses the source commit's UTC timestamp and workflow run number, then every check and publish job applies the corresponding exact Cargo version. Both identifiers stay fixed across retries. The preparation job rejects nightly manifests on `master` until explicitly promoted with `--stable`.
 
 The `nix` job installs Nix and builds the lightweight `checks.x86_64-linux.build-jobs` and `checks.x86_64-linux.release-channels` checks against the locked nixpkgs revision. The channel check verifies versions, separate source trees, the stable GUI default, app targets, and overlay aliases.
 
 The `test` job installs Cargo Nextest and Jujutsu 0.45.1 so the repository integration tests run with both Git and Jujutsu available, matching the development shell and Nix package checks.
 
-The `test` job mirrors the local `just ci` gate on the stable toolchain: `cargo fmt --all --check`, `cargo clippy --workspace --exclude nixbox --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --exclude nixbox --locked`, followed by a step that builds `nixbox-tui` and `nixbox-cli` and checks that they install `nixbox` and `nb`, report those names in help, reject CLI subcommands in the TUI, and show help for a bare `nb`, and a dependency-free build and argument-forwarding check for the `nixbox-gui` launcher. The separate `gui` job installs the graphics development libraries, then lints and tests `nixbox` with `native` enabled. Both run on pull requests, so a release reports the gates before the merge happens.
+The `test` job mirrors the local `just ci` gate on the stable toolchain: `cargo fmt --all --check`, `cargo clippy --workspace --exclude nixbox --all-targets --locked -- -D warnings`, and `cargo nextest run --workspace --exclude nixbox --locked`, followed by a step that builds `nixbox-tui` and `nixbox-cli` and checks that they install `nixbox` and `nixbox-cli`, report those names in help, reject CLI subcommands in the TUI, and show help for a bare `nixbox-cli`, and a dependency-free build and argument-forwarding check for the `nixbox-gui` launcher. The separate `gui` job installs the graphics development libraries, then lints and tests `nixbox` with `native` enabled. Both run on pull requests, so a release reports the gates before the merge happens.
 
-The `publish` job declares `needs: [prepare, test, gui, nix]` and runs only on pushes after all checks succeed. It checks the locked workspace, creates the immutable `v<version>` tag, then publishes all seven crates in dependency order. Nightly tags contain a child commit with the generated manifests and lockfile; neither branch is changed by that commit. The Cargo GUI launcher and Nix package therefore use the same version as the published crates. Retry runs verify an existing nightly tag's source parent and version files before resuming publication. Stable tags retain the source commit, and a later push with an already-tagged stable version skips publication. Each branch has a concurrency group that never cancels publication in flight. Already-published crate versions are skipped when retrying a partial publication. Publishing requires the `CARGO_REGISTRY_TOKEN` repository secret.
+The `publish` job declares `needs: [prepare, test, gui, nix]` and runs only on pushes after all checks succeed. It checks the locked workspace, creates an immutable `v<version>` tag for stable or `nightly-<UTC stamp>.<run number>` tag for nightly, then publishes all seven crates in dependency order. Nightly tags contain a child commit with the generated manifests and lockfile; neither branch is changed by that commit. The Cargo GUI launcher and Nix package therefore use the exact tag corresponding to the published crates. Retry runs verify an existing nightly tag's source parent and version files before resuming publication. Stable tags retain the source commit, and a later push with an already-tagged stable version skips publication. Each branch has a concurrency group that never cancels publication in flight. Already-published crate versions are skipped when retrying a partial publication. Publishing requires the `CARGO_REGISTRY_TOKEN` repository secret.
 
-Install a specific version with `cargo install nixbox --version 0.4.5` or `cargo install nixbox --version '=0.4.6-nightly.20261025.123'`. Substitute `nixbox-cli` or `nixbox-tui` for either terminal interface. Nix installations use the same immutable tags, for example `nix profile install github:SINGH-RAJVEER/nixbox/v0.4.5` or `nix profile install github:SINGH-RAJVEER/nixbox/v0.4.6-nightly.20261025.123#nixbox-cli-nightly`. The nightly identifier is illustrative; use a tag that has actually been published. Unversioned Nix references follow the repository's default branch, so pin a version tag when selecting a release.
+After all nightly crates publish, the workflow updates the single [NixBox Nightly prerelease](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) with the timestamp, exact source tag, and install commands. The page keeps the fixed `nightly` tag. Follow the timestamp link for the current build source.
+
+Install a stable Cargo release with `cargo install nixbox --version 0.4.5`. For a nightly Cargo install, copy the exact prerelease version from the rolling page, for example `cargo install nixbox --version '=0.4.6-nightly.20261025T013000Z.123'`. Substitute `nixbox-cli` or `nixbox-tui` for either terminal interface. Pin a Nix install to a stable tag such as `github:SINGH-RAJVEER/nixbox/v0.4.5` or to a nightly tag such as `github:SINGH-RAJVEER/nixbox/nightly-20261025T013000Z.123#nixbox-cli-nightly`. Use an actual published tag when installing.
 
 The workspace denies every `pedantic` and `nursery` lint, and those sets change between Rust releases. The development shell uses nixpkgs's stable Rust packages and the release workflow installs upstream stable Rust. The shell's package versions are pinned through `devenv.lock`; use `devenv update nixpkgs` to refresh them when needed. Run rustc and Clippy from the same shell so they remain compatible.
 

@@ -21,20 +21,20 @@ const LONG_ABOUT: &str = "Search nixpkgs, and let nixbox write the result into y
                           or NixOS configuration and rebuild. This build has no user interface; \
                           Install the desktop GUI or terminal UI separately for an interactive interface.";
 
-/// Printed after the help when `nb` runs without a subcommand through
-/// `run_from` directly, rather than through the `nb` entry point that adds
+/// Printed after the help when `nixbox-cli` runs without a subcommand through
+/// `run_from` directly, rather than through the `nixbox-cli` entry point that adds
 /// `--help`.
-const NO_INTERFACE: &str = "This is nb, the NixBox command line. Install the separate desktop GUI or terminal UI for an interactive interface.";
+const NO_INTERFACE: &str = "This is nixbox-cli, the NixBox command line. Install the separate desktop GUI or terminal UI for an interactive interface.";
 
 // `name` is overridden at runtime with the installed binary name. The CLI
-// installs only `nb`; the literal here is the default for tests and for
+// installs only `nixbox-cli`; the literal here is the default for tests and for
 // `Cli::command()` called outside `run`.
 #[derive(Parser, Debug)]
 #[command(
-    name = "nb",
-    version,
-    about = ABOUT,
-    long_about = LONG_ABOUT
+	name = "nixbox-cli",
+	version = nixbox_config::release_version(),
+	about = ABOUT,
+	long_about = LONG_ABOUT
 )]
 pub struct Cli {
 	#[command(subcommand)]
@@ -75,7 +75,7 @@ pub struct GlobalArgs {
 
 impl GlobalArgs {
 	/// Applies per-invocation overrides. Nothing here is written back to
-	/// `settings.json` — `nb config set` is the only thing that persists.
+	/// `settings.json` — `nixbox-cli config set` is the only thing that persists.
 	pub fn apply(&self, config: &mut Config) {
 		if let Some(host) = &self.host {
 			config.home_configuration = None;
@@ -219,7 +219,7 @@ impl Cli {
 		};
 		self.global.telemetry = telemetry.clone();
 		let result = match self.command {
-			// The `nb` entry point turns a bare invocation into `--help`, so
+			// The `nixbox-cli` entry point turns a bare invocation into `--help`, so
 			// only a direct `run_from` caller reaches this: say what the
 			// package can do instead of exiting silently.
 			None => {
@@ -275,9 +275,14 @@ mod tests {
 		use super::Command;
 		use crate::commands::flake::Action;
 
-		let one =
-			Cli::try_parse_from(["nb", "flake", "migrate", "llm-agents#chatgpt", "--dry-run"])
-				.unwrap();
+		let one = Cli::try_parse_from([
+			"nixbox-cli",
+			"flake",
+			"migrate",
+			"llm-agents#chatgpt",
+			"--dry-run",
+		])
+		.unwrap();
 		assert!(matches!(
 			one.command,
 			Some(Command::Flake {
@@ -289,7 +294,7 @@ mod tests {
 			})
 		));
 		let all = Cli::try_parse_from([
-			"nb",
+			"nixbox-cli",
 			"flake",
 			"migrate",
 			"--all",
@@ -315,7 +320,7 @@ mod tests {
 		use crate::commands::flake::Action;
 
 		let cli = Cli::try_parse_from([
-			"nb",
+			"nixbox-cli",
 			"flake",
 			"add",
 			"owner/repo",
@@ -333,16 +338,16 @@ mod tests {
 
 	#[test]
 	fn a_bare_invocation_carries_no_subcommand() {
-		let cli = Cli::parse_from(["nb"]);
+		let cli = Cli::parse_from(["nixbox-cli"]);
 		assert!(cli.command.is_none());
 	}
 
 	#[test]
 	fn target_accepts_its_short_aliases() {
-		let cli = Cli::parse_from(["nb", "list", "--target", "hm"]);
+		let cli = Cli::parse_from(["nixbox-cli", "list", "--target", "hm"]);
 		assert_eq!(cli.global.target, Some(TargetArg::HomeManager));
 
-		let cli = Cli::parse_from(["nb", "list", "-t", "system"]);
+		let cli = Cli::parse_from(["nixbox-cli", "list", "-t", "system"]);
 		assert_eq!(cli.global.target, Some(TargetArg::Nixos));
 	}
 

@@ -12,24 +12,24 @@ from pathlib import Path
 
 
 STABLE = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-NIGHTLY = STABLE + r"-nightly\.([0-9]{8})(?:\.(0|[1-9][0-9]*))?"
+NIGHTLY = STABLE + r"-nightly\.([0-9]{8}(?:T[0-9]{6}Z)?)(?:\.(0|[1-9][0-9]*))?"
 
 
-def release_version(current, *, nightly, version=None, date=None, sequence=None):
+def release_version(current, *, nightly, version=None, stamp=None, sequence=None):
 	if not re.fullmatch(STABLE, current) and not re.fullmatch(NIGHTLY, current):
 		raise ValueError(f"unsupported workspace version: {current}")
 	if not nightly:
-		if date is not None or sequence is not None:
-			raise ValueError("--date and --sequence require --nightly")
+		if stamp is not None or sequence is not None:
+			raise ValueError("--stamp and --sequence require --nightly")
 		result = version or current.split("-", 1)[0]
 		if not re.fullmatch(STABLE, result):
 			raise ValueError("stable requires a major.minor.patch version")
 		return result
 	if version and re.fullmatch(NIGHTLY, version):
-		if date is not None or sequence is not None:
-			raise ValueError("an explicit nightly version cannot use --date or --sequence")
-		stamp = version.split("-nightly.", 1)[1].split(".", 1)[0]
-		datetime.datetime.strptime(stamp, "%Y%m%d")
+		if stamp is not None or sequence is not None:
+			raise ValueError("an explicit nightly version cannot use --stamp or --sequence")
+		explicit_stamp = version.split("-nightly.", 1)[1].split(".", 1)[0]
+		datetime.datetime.strptime(explicit_stamp, "%Y%m%dT%H%M%SZ" if "T" in explicit_stamp else "%Y%m%d")
 		return version
 	base = version or current.split("-", 1)[0]
 	if not re.fullmatch(STABLE, base):
@@ -38,10 +38,10 @@ def release_version(current, *, nightly, version=None, date=None, sequence=None)
 	if version is None and "-" not in current:
 		major, minor, patch = base.split(".")
 		base = f"{major}.{minor}.{int(patch) + 1}"
-	stamp = date or datetime.datetime.now(datetime.UTC).strftime("%Y%m%d")
-	if not re.fullmatch(r"[0-9]{8}", stamp):
-		raise ValueError("--date must be YYYYMMDD")
-	datetime.datetime.strptime(stamp, "%Y%m%d")
+	stamp = stamp or datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+	if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", stamp):
+		raise ValueError("--stamp must be YYYYMMDDTHHMMSSZ in UTC")
+	datetime.datetime.strptime(stamp, "%Y%m%dT%H%M%SZ")
 	if sequence is not None and not re.fullmatch(r"0|[1-9][0-9]*", sequence):
 		raise ValueError("--sequence must be a nonnegative integer without leading zeros")
 	return f"{base}-nightly.{stamp}" + (f".{sequence}" if sequence is not None else "")
@@ -96,13 +96,13 @@ def main():
 	channels.add_argument("--stable", action="store_true")
 	channels.add_argument("--nightly", action="store_true")
 	parser.add_argument("--version", help="stable base or complete version for the selected channel")
-	parser.add_argument("--date", help="nightly date in UTC, YYYYMMDD")
+	parser.add_argument("--stamp", help="nightly timestamp in UTC, YYYYMMDDTHHMMSSZ")
 	parser.add_argument("--sequence", help="nightly build sequence, such as the CI run number")
 	args = parser.parse_args()
 	root = Path(__file__).resolve().parent.parent
 	current = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 	try:
-		version = release_version(current, nightly=args.nightly, version=args.version, date=args.date, sequence=args.sequence)
+		version = release_version(current, nightly=args.nightly, version=args.version, stamp=args.stamp, sequence=args.sequence)
 		set_version(root, version)
 	except ValueError as error:
 		parser.error(str(error))

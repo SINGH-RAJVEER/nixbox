@@ -29,7 +29,7 @@ pub(super) fn render(cx: &mut Context<NixboxApp>) -> AnyElement {
 			"cli",
 			"Command line",
 			"nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli",
-			"Then run nb. Only this package provides the CLI.",
+			"Then run nixbox-cli. Only this package provides the CLI.",
 		),
 	] {
 		let control = v_flex().gap_1().child(

@@ -1,7 +1,7 @@
-//! `nb completions` — shell completion scripts.
+//! `nixbox-cli completions` — shell completion scripts.
 //!
 //! The script is generated for the name the binary was installed as, so the
-//! CLI install completes `nb` rather than a command the user does not have.
+//! CLI install completes `nixbox-cli` rather than a command the user does not have.
 
 use clap::CommandFactory;
 use clap_complete::{Shell, generate};
