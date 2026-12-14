@@ -98,7 +98,10 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 										Tag::secondary().xsmall().child("Home Manager module"),
 									)
 								},
-							),
+							)
+							.when(!hit.evaluated, |tags| {
+								tags.child(Tag::secondary().xsmall().child("Outputs load on open"))
+							}),
 					)
 			}))
 			.into_any_element()

@@ -123,11 +123,11 @@ gh auth status
 gh api user --jq .login
 ```
 
-The flake browser consumes GitHub code-search and repository-search quota. API errors, insufficient scopes, rate limits, and network failures appear in the status line. Package search does not depend on `gh`.
+The flake browser consumes GitHub code-search and GraphQL quota. API errors, insufficient scopes, rate limits, and network failures appear in the status line. Package search does not depend on `gh`.
 
 ## A known flake does not appear
 
-The repository must have a readable `flake.nix` at its root and expose at least one derivation package for the current system or a conventional default NixOS or Home Manager module. NixBox evaluates only the 12 strongest GitHub candidates at their resolved GitHub revision. Normal candidates have a 15-second evaluation timeout; upstream `github:` references found in other root flakes have 45 seconds. Candidates that fail evaluation or exceed the timeout are dropped. Search ranking favors repository-name matches and upstream references. Repositories with only a nested flake are excluded. GitHub indexing delay can also prevent a recent file from appearing in code search, although repository search can still find the repository.
+Search for the repository by name, as `owner/repo`, `github:owner/repo`, or its GitHub URL; that ranks it first whatever else matches. The repository must have a readable `flake.nix` at the root of its default branch. NixBox evaluates only the 12 strongest GitHub candidates, at the commit GitHub reports. A flake that fails evaluation is dropped, and so is one exposing no derivation package for the current system and no NixOS or Home Manager module, unless the query names it outright or exactly. A project whose evaluation outlasts the 20-second search wait, meaning one named outright or matching the query by repository name or owner, is still listed as "Outputs load on open"; its download continues for the rest of the session, so searching again or selecting it finds it further along. Other repositories that slow are dropped. Repositories with only a nested flake are excluded. GitHub indexing delay can also prevent a recent file from appearing in code search, although repository search can still find the repository. See [Flake browser](FLAKE_BROWSER.md#ranking) for how results are ranked.
 
 ## Flake details show the wrong capabilities
 

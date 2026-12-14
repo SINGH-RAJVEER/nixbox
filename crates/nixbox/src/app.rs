@@ -23,7 +23,9 @@ use nixbox_core::{
 	BuildEnded, Engine, Enqueued, InstalledFlake, Op, Restored, Session, flake_choices,
 };
 use nixbox_nix::build::BuildEvent;
-use nixbox_nix::flakes::{FlakeDetails, FlakeHit, fetch_flake_details, search_flakes};
+use nixbox_nix::flakes::{
+	FlakeDetails, FlakeHit, fetch_flake_details, search_flakes_with_progress,
+};
 use nixbox_nix::options::OptionSet;
 use nixbox_nix::scan::ExternalPackage;
 use nixbox_nix::search::{MAX_SEARCH_RESULTS, PackageCatalog, SearchHit};
@@ -112,6 +114,9 @@ pub struct NixboxApp {
 	pub flake_searching: bool,
 	pub flake_detail_loading: bool,
 	flake_epoch: u64,
+	/// Identifies the current search, apart from `flake_epoch`, so selecting
+	/// a result while slower flakes evaluate does not drop later rankings.
+	flake_search_epoch: u64,
 	flake_task: Option<Task<()>>,
 	flake_detail_task: Option<Task<()>>,
 
@@ -337,6 +342,7 @@ impl NixboxApp {
 			flake_searching: false,
 			flake_detail_loading: false,
 			flake_epoch: 0,
+			flake_search_epoch: 0,
 			flake_task: None,
 			flake_detail_task: None,
 			installed_input,
@@ -702,7 +708,8 @@ impl NixboxApp {
 
 	fn schedule_flake_search(&mut self, cx: &mut Context<Self>) {
 		self.flake_epoch = self.flake_epoch.wrapping_add(1);
-		let epoch = self.flake_epoch;
+		self.flake_search_epoch = self.flake_search_epoch.wrapping_add(1);
+		let epoch = self.flake_search_epoch;
 		self.flake_detail_task = None;
 		self.flake_detail_loading = false;
 		self.flake_picker_open = false;
@@ -724,33 +731,72 @@ impl NixboxApp {
 				.timer(Duration::from_millis(250))
 				.await;
 			let label = query.clone();
-			let job = runtime.spawn(async move { search_flakes(&query).await });
+			let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+			let job = runtime.spawn(async move {
+				search_flakes_with_progress(&query, move |hits| {
+					let _ = progress_tx.send(hits);
+				})
+				.await
+			});
+			// Each ranking shows as it arrives. The channel closes when the
+			// search ends and drops its sender.
+			while let Some(hits) = progress_rx.recv().await {
+				let _ = this.update(cx, |this, cx| {
+					if epoch != this.flake_search_epoch {
+						return;
+					}
+					this.status = format!(
+						"{} GitHub flake matches for `{label}` so far, still evaluating.",
+						hits.len()
+					)
+					.into();
+					this.show_flake_hits(hits, cx);
+					cx.notify();
+				});
+			}
 			let result = match job.await {
 				Ok(result) => result.map_err(|error| error.to_string()),
 				Err(error) => Err(error.to_string()),
 			};
 			let _ = this.update(cx, |this, cx| {
-				if epoch != this.flake_epoch {
+				if epoch != this.flake_search_epoch {
 					return;
 				}
 				this.flake_searching = false;
-				this.flake_details = None;
 				match result {
 					Ok(hits) => {
 						this.status =
 							format!("{} GitHub flake matches for `{label}`.", hits.len()).into();
-						this.flake_results = hits;
-						this.select_flake(0, cx);
+						this.show_flake_hits(hits, cx);
 					}
 					Err(error) => {
 						this.flake_results.clear();
 						this.flake_selected = None;
+						this.flake_details = None;
 						this.status = format!("Flake search failed: {error}").into();
 					}
 				}
 				cx.notify();
 			});
 		}));
+	}
+
+	/// Shows a new ranking of search results. The selection follows its
+	/// repository as the list re-sorts, so details already shown or loading
+	/// stay valid; only a selection that left the list loads new details.
+	fn show_flake_hits(&mut self, hits: Vec<FlakeHit>, cx: &mut Context<Self>) {
+		let selected = self
+			.flake_selected
+			.and_then(|index| self.flake_results.get(index))
+			.map(|hit| hit.repo.clone());
+		self.flake_results = hits;
+		match selected.and_then(|repo| self.flake_results.iter().position(|hit| hit.repo == repo)) {
+			Some(index) => self.flake_selected = Some(index),
+			None => {
+				self.flake_details = None;
+				self.select_flake(0, cx);
+			}
+		}
 	}
 
 	pub fn select_flake(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -766,6 +812,7 @@ impl NixboxApp {
 		self.flake_detail_loading = true;
 		let epoch = self.flake_epoch;
 		let runtime = self.runtime.clone();
+		let repo = hit.repo.clone();
 		self.flake_detail_task = Some(cx.spawn(async move |this, cx| {
 			let job = runtime.spawn(async move { fetch_flake_details(&hit).await });
 			let result = match job.await {
@@ -773,7 +820,12 @@ impl NixboxApp {
 				Err(error) => Err(error.to_string()),
 			};
 			let _ = this.update(cx, |this, cx| {
-				if epoch != this.flake_epoch || this.flake_selected != Some(index) {
+				// Results re-sort while a search streams in, so the selection
+				// is matched by repository rather than by row.
+				let selected = this
+					.flake_selected
+					.and_then(|index| this.flake_results.get(index));
+				if epoch != this.flake_epoch || selected.map(|hit| &hit.repo) != Some(&repo) {
 					return;
 				}
 				this.flake_detail_loading = false;

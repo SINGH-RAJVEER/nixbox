@@ -15,21 +15,52 @@ The Nix package exported by this repository wraps each installed executable with
 
 ## Search pipeline
 
-After 250 ms without another input edit, NixBox runs GitHub code search and repository search concurrently through `gh api`.
+After 250 ms without another input edit, NixBox runs GitHub code search through `gh api` and, at the same time, one `gh api graphql` request holding every repository search.
 
-Code search looks for the user's query in files named `flake.nix` at repository root and asks GitHub for text-match fragments. Repository search requires both the user's query and the word `flake` in repository names, descriptions, or topics while excluding archived repositories. This keeps dedicated project flakes ahead of same-named repositories and unrelated projects that merely use the queried package. Each GitHub request asks for up to 20 matches.
+A query that names a repository, as `owner/repo`, `github:owner/repo`, or a `https://github.com/owner/repo` URL, makes that repository a candidate outright and ranks it above every other result. The remaining searches then use the bare repository name for repository search and scoring, and the `owner/repo` form for code search, so consumer flakes that take it as an input still contribute.
 
-Text fragments are also scanned for `github:<owner>/<repository>` references. This lets a consumer configuration point NixBox toward the upstream project flake. Branch or path suffixes after the first owner and repository segments are discarded for candidate identity.
+Code search looks for the user's query in files named `flake.nix` at repository root and asks GitHub for up to 20 text-match fragments. The GraphQL request runs up to four repository searches, all excluding archived repositories:
 
-Candidates deduplicate by repository and receive an initial score. NixBox keeps the best 12 candidates, holding back up to 4 of those places for code-search matches because a repository's name may say nothing about the outputs it exposes. It then resolves each repository's `HEAD` commit through GitHub, and evaluates that locked revision with a pure `nix eval`. Normal candidates receive 15 seconds. Upstream references extracted from flake source receive 45 seconds because large canonical flakes can take longer on a cold Nix cache. Evaluation records top-level output names, derivation package attributes under `packages.<current-system>`, and named NixOS and Home Manager module attributes. A candidate is dropped when evaluation fails, times out, or finds none of those outputs. Successful inspections are cached in memory for the rest of the process.
+| Search | Query | Finds |
+| --- | --- | --- |
+| Flake | the query and the word `flake` in names, descriptions, or topics (20) | projects that call themselves flakes |
+| Name | the query in repository names (20) | projects named after the query, which rarely mention flakes |
+| Owner | `user:<query> nix` in names, descriptions, or topics (10) | the Nix repositories of an account named like the query, such as `catppuccin/nix` for `catppuccin` |
+| Topic | `topic:<query>` (10) | repositories tagged with the query |
 
-Initial ranking favors an upstream reference extracted from code, then repository-search matches, then the repository that contained a code match. Within those groups, an exact normalized repository-name match ranks above a prefix or substring match. Repository search adds a small star-count contribution capped at 10,000 stars.
+The owner search runs only when the query is a valid GitHub login, and the topic search only when it is a valid topic. The same request also looks up a named repository. Every user-supplied string travels as a GraphQL variable.
 
-After evaluation, NixBox compares the query with every package attribute and named module, without its `nixosModules.`, `homeManagerModules.`, or `homeModules.` prefix. The best match lifts the flake above every flake with no matching output. An exact name ranks above a prefix, then a substring, then a similar name: a query that contains the output name (`zen` for `zen-browser`) or a small typo (`ripgerp` for `ripgrep`). The `default` attribute never matches, and flakes with equally close matches keep their initial order. Only candidates that reach evaluation can match, so GitHub still has to find the repository, and a misspelled query is unlikely to reach a flake through code search.
+Text fragments are also scanned for `github:<owner>/<repository>` references whose name or owner matches the query. This lets consumer configurations point NixBox toward the upstream project flake, and counts how many of them use it. Branch or path suffixes after the first owner and repository segments are discarded.
+
+Code-search hits and references arrive by name alone, so a second GraphQL request looks them up. For every repository, the searches and the lookup report its current name, stars, fork and archived state, whether `flake.nix` exists at the root of the default branch, and the default branch's `HEAD` commit. Candidates are keyed by that current name, so a reference to a renamed repository such as `LnL7/nix-darwin` merges into `nix-darwin/nix-darwin` instead of listing twice. Repositories without a root `flake.nix` are dropped before they cost an evaluation.
+
+## Ranking
+
+A candidate's score is its relevance to the query plus its standing.
+
+- **Relevance** compares the normalized query with the repository name: an exact name scores 500, a prefix 400, a substring 300. An owner named exactly like the query scores 350.
+- **Standing** adds 80 points per tenfold increase in stars, 40 points for each consumer flake found taking it as an input (up to 5), and up to 20 points for code search's own order. Forks lose 400 and archived repositories 200, so a starless fork with the original's name ranks below it.
+
+NixBox keeps the best 12 candidates by that score, holding back up to 4 of those places for code-search matches because a repository's name may say nothing about the outputs it exposes. It evaluates each at the commit GitHub reported, with a pure `nix eval`. Evaluation records top-level output names, derivation package attributes under `packages.<current-system>`, and named NixOS and Home Manager module attributes.
+
+After evaluation, NixBox compares the query with every package attribute and named module, without its `nixosModules.`, `homeManagerModules.`, or `homeModules.` prefix. An exact name scores 400, a prefix 300, a substring 200, and a similar name 100: a query that contains the output name (`zen` for `zen-browser`) or a small typo (`ripgerp` for `ripgrep`). The `default` attribute never matches. Relevance becomes the higher of the repository's and the best output's, never their sum. A flake named after the query gains nothing from also exporting it, so a copy that exports `zen-browser` does not outrank the original flake that consumer configurations depend on, while a flake named otherwise is still found by its outputs.
+
+A flake whose evaluation fails is dropped. A flake with no installable package or module is dropped too, unless the query names its repository outright or exactly; it then stays 2,000 points below, so every installable flake ranks above it.
 
 Package ordering inside a flake is separate and is not changed by a match. It favors the `default` attribute, then exact, prefix, and substring matches, then the attribute name. The final result list is capped at 20, although at most 12 inspected candidates can reach it in the current implementation.
 
 Normalization removes non-alphanumeric characters and lowercases the remaining text. A query for `zen-browser` can therefore match a repository named `zen_browser`.
+
+## Evaluation and streaming
+
+Nix fetches a flake's whole repository, and every input its outputs need, before it can report anything. A small project takes seconds on a warm cache; a large project, or a personal configuration that pulls in its own nixpkgs, can take minutes. A search therefore waits at most 20 seconds for each evaluation, and treats candidates differently by what they are:
+
+- **Projects** are candidates the query points at: named outright, or matching by repository name or owner. One that outlasts the wait is listed with its outputs unknown, ranked by its initial score, and reads "Outputs load on open". Its evaluation keeps running, so the download is not thrown away.
+- **Other code matches**, mostly personal configurations, are dropped when they outlast the wait, and their evaluation stops so it does not hold a slot that the next search needs.
+
+Evaluations are shared by repository and commit across every search and detail view in the process. A later search, or selecting a row that reads "Outputs load on open", waits on the evaluation already running instead of starting another; selecting one waits up to 5 minutes before the details appear. A finished evaluation is cached for the rest of the process, and a failed one is forgotten so a later search retries it. An evaluation stops once nothing waits on it unless a search or detail view asked to keep it, as one does for every project, and also when a new query cancels the search waiting on it. At most 12 `nix` processes run at once, any single evaluation stops after 10 minutes, and every one stops when the program exits. A background download therefore helps later searches in the same GUI or terminal UI session; separate CLI runs only share what Nix had already cached.
+
+The GUI and terminal UI show results in two steps. As soon as GitHub answers, typically within a few seconds, the projects appear in their ranked places with their outputs unknown. Each row then settles as its evaluation finishes, code matches named otherwise join the list as they are evaluated, and flakes with nothing installable drop out. The selection follows its repository as rows move. The status line reads "so far, still evaluating" until the last evaluation settles. The CLI prints the final list.
 
 ## Detail inspection
 
@@ -138,7 +169,7 @@ The installer reads the root attribute set of `flake.nix` with a small scanner t
 - Only root `flake.nix` files qualify.
 - Module inspection lists attributes under `nixosModules`, `homeManagerModules`, and `homeModules`; it does not evaluate each module's configuration options or guarantee it will work without further settings.
 - `apps`, `devShells`, overlays, and formatters are shown as output categories but cannot be added to `home.packages`, `environment.systemPackages`, or module imports through this picker.
-- Search and metadata use GitHub API quota from the authenticated `gh` account.
+- Search and metadata use GitHub API quota from the authenticated `gh` account: one code search, which GitHub limits to 10 a minute, and two GraphQL requests per search.
 - Package inspection evaluates only `packages.<current-system>` and rejects entries whose `type` is not `derivation`.
-- Search evaluates up to 12 remote flakes concurrently. Uncached searches can therefore take as long as the slowest successful evaluation, and failed candidates are omitted instead of reported individually.
+- A search ends once its slowest evaluation settles or the 20-second wait runs out, so an uncached search takes about 25 seconds in total even though the front-ends show results earlier. Candidates whose evaluation fails are omitted instead of reported individually.
 - Root-flake mutation is not transactional and has no automatic backup or rollback.
