@@ -4,6 +4,10 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 ## Unreleased
 
+## 0.5.5 - 2026-12-14
+
+- Restored `nb` alongside `nixbox-cli` in the CLI package. The flake output remains `#nixbox-cli`.
+
 ## 0.5.4 - 2026-12-13
 
 - [NixBox Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) shows the current nightly build's UTC timestamp and exact installation tag.

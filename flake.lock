@@ -41,16 +41,16 @@
     "stable-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1797148750,
-        "narHash": "sha256-opkVzTpi6/OiuxK89j1PfIZ+aMdaI03+fWSqoOgZxMA=",
+        "lastModified": 1797233305,
+        "narHash": "sha256-SXO2vXFErJm+hLrhzxibvQgUPJPGbQ6EfmHzk9lt06M=",
         "owner": "SINGH-RAJVEER",
         "repo": "nixbox",
-        "rev": "8bdec03fb40171f61c6c2b90c6a9aa2c3c1d2ac2",
+        "rev": "35136ff8faa1a7c96ab6912c09c1cd27b89cf69f",
         "type": "github"
       },
       "original": {
         "owner": "SINGH-RAJVEER",
-        "ref": "source-v0.5.4",
+        "ref": "source-v0.5.5",
         "repo": "nixbox",
         "type": "github"
       }

@@ -23,8 +23,7 @@ let
 		else
 			map (bin: bin.name) (builtins.fromTOML (builtins.readFile (source + "/crates/${package}/Cargo.toml"))).bin;
 	binary = if package == "nixbox-cli" then "nixbox-cli" else lib.head binaries;
-	installedBinaries = if package == "nixbox-cli" then [ binary ] else binaries;
-	legacyCli = package == "nixbox-cli" && builtins.elem "nb" binaries;
+	installedBinaries = if package == "nixbox-cli" then [ "nixbox-cli" "nb" ] else binaries;
 	workspace = (builtins.fromTOML (builtins.readFile (source + "/Cargo.toml"))).workspace;
 	cargoVersion = workspace.package.version;
 	nightlyStamp = builtins.match ".*-nightly[.]([0-9]{8}T[0-9]{6}Z)([.][0-9]+)?" cargoVersion;
@@ -171,14 +170,14 @@ craneLib.buildPackage (
 		doCheck = false;
 		nativeBuildInputs =
 			commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ] ++ lib.optional gui pkgs.desktop-file-utils;
-		postPatch = lib.optionalString legacyCli ''
-			substituteInPlace crates/nixbox-cli/src/entry.rs \
-				--replace-fail 'env!("CARGO_BIN_NAME")' '"nixbox-cli"'
+		# The pinned stable source predates the second CLI target. Build it
+		# under its own name so help and completions use CARGO_BIN_NAME.
+		postPatch = lib.optionalString (package == "nixbox-cli" && !(builtins.elem "nb" binaries)) ''
+			cp crates/nixbox-cli/src/{main,nb}.rs
+			printf '\n[[bin]]\nname = "nb"\npath = "src/nb.rs"\n' >> crates/nixbox-cli/Cargo.toml
 		'';
 		postInstall = lib.optionalString bundlesLavapipe ''
 			test -r ${lib.escapeShellArg lavapipeIcd}
-		'' + lib.optionalString legacyCli ''
-			mv "$out/bin/nb" "$out/bin/nixbox-cli"
 		'' + ''
 				for executable in ${toString installedBinaries}; do
 						wrapProgram "$out/bin/$executable" \

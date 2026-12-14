@@ -32,7 +32,7 @@ The root `Cargo.toml` owns the workspace version, Rust edition, shared metadata,
 | --- | --- | --- |
 | `nixbox` | `nixbox-gui` | desktop GUI |
 | `nixbox-tui` | `nixbox` | terminal UI |
-| `nixbox-cli` | `nixbox-cli` | CLI commands |
+| `nixbox-cli` | `nixbox-cli`, `nb` | CLI commands |
 
 Only `nixbox-cli` depends on `nixbox-cmd`. GUI and TUI start their interfaces directly and depend on `nixbox-core` for engine and session behavior. Their local argument parsers accept interface configuration flags, not CLI subcommands. No package launches another interface or installs another package automatically.
 
@@ -241,13 +241,13 @@ CI builds and tests the selected channel on native x86_64 Linux, aarch64 Linux, 
 The repository flake exports:
 
 - `packages.<system>.nixbox`, the desktop GUI, on Linux systems only. Its wrapper also puts the Vulkan loader, Wayland, xkbcommon, and X11 libraries on `LD_LIBRARY_PATH`, and it installs a desktop entry and icon.
-- `packages.<system>.nixbox-tui`, which installs the `nixbox` command, and `packages.<system>.nixbox-cli`, which installs `nixbox-cli`.
+- `packages.<system>.nixbox-tui`, which installs `nixbox`, and `packages.<system>.nixbox-cli`, which installs `nixbox-cli` and `nb`.
 - Unsuffixed stable packages and `-nightly` packages for each interface.
 - `packages.<system>.default`, which is `nixbox` on Linux and `nixbox-tui` on macOS.
 - `apps.<system>.default`, an app for each package, and `apps.<system>.nixbox-cli` for the separately installed CLI on every supported system.
 - `overlays.default`, which adds the same stable and nightly package names, with unsuffixed names selecting stable.
 
-Supported systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`. The GUI package installs only `nixbox-gui`; the TUI installs `nixbox`; the CLI installs `nixbox-cli`. Each executable gets the package's runtime wrapper. The GUI is Linux only, with graphics libraries and a desktop entry. TUI and CLI work on all supported systems. The test VM installs TUI and CLI separately and uses the CLI for scripted commands.
+Supported systems are `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin`. Each executable gets the package's runtime wrapper. The GUI is Linux only, with graphics libraries and a desktop entry. TUI and CLI work on all supported systems. The test VM installs TUI and CLI separately and uses the CLI for scripted commands.
 
 Useful checks are:
 
@@ -282,7 +282,7 @@ Do not describe a local commit as pushed. Compare `dev`, `master`, and their rem
 
 ## Release preparation
 
-The flake exposes `nixbox`, `nixbox-tui`, and `nixbox-cli` from the locked `stable-source` input, currently the `source-v0.5.4` snapshot of the `0.5.4` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` use the timestamp from the release or from the source revision when building a Git checkout. Apps and overlays use the same names. The default package and app select the stable GUI on Linux and the stable TUI on macOS. VM development and automated VM checks use nightly packages to exercise the checkout.
+The flake exposes `nixbox`, `nixbox-tui`, and `nixbox-cli` from the locked `stable-source` input, currently the `source-v0.5.5` snapshot of the `0.5.5` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` use the timestamp from the release or from the source revision when building a Git checkout. Apps and overlays use the same names. The default package and app select the stable GUI on Linux and the stable TUI on macOS. VM development and automated VM checks use nightly packages to exercise the checkout.
 
 Run `nix run .#nixbox` or `nix run .#nixbox-nightly` to choose the GUI channel. Use `nix profile install .#nixbox-cli-nightly` for the nightly CLI. Nightly Cargo GUI launchers select the `nixbox-nightly` output in their exact timestamped tag, so the stable default cannot redirect them to an older GUI.
 

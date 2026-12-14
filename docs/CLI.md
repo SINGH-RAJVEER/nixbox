@@ -6,7 +6,7 @@ The CLI is installed independently of the GUI and TUI:
 nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli
 ```
 
-That package installs only `nixbox-cli`. Bare `nixbox-cli` shows help and exits successfully. It never launches either interface and has no `--gui` or `--tui` switches. GUI-only and TUI-only installations do not provide the CLI or detect terminal invocations; the TUI package provides `nixbox`, which opens the terminal UI. See [Terminal applications](TERMINAL_APPS.md) for profile and declarative flake installation steps.
+That package installs both `nixbox-cli` and `nb`. Use either name in any example below, such as `nb search ripgrep`. Both show help without arguments and exit successfully. Neither accepts `--gui` or `--tui`. The separate TUI package provides `nixbox`. See [Terminal applications](TERMINAL_APPS.md) for flake installation steps.
 
 Every front-end goes through `nixbox-core`. A package installed from the command line and the same package installed in either interface take the identical code path, read the same catalog, and produce the identical files. They also share `state.json`, so a queue built in either interface can be finished with `nixbox-cli resume`, and a rebuild the CLI started and lost can be picked up by either.
 
@@ -153,7 +153,7 @@ Each package installs its own interface, with no executable-name collisions:
 | --- | --- | --- |
 | `cargo install nixbox` | `nixbox-gui` | opens the desktop GUI |
 | `cargo install nixbox-tui` | `nixbox` | opens the terminal UI |
-| `cargo install nixbox-cli` | `nixbox-cli` | shows help |
+| `cargo install nixbox-cli` | `nixbox-cli`, `nb` | shows help |
 
 The GUI and TUI depend on the shared engine, not `nixbox-cmd`, and do not include CLI commands. Install `nixbox-cli` separately when you want the CLI, with or without either interface. The CLI leaves out Ratatui, Crossterm, gpui, and both front-end crates.
 
