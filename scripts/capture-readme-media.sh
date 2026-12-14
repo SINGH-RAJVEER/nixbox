@@ -19,10 +19,11 @@ export XDG_CACHE_HOME="$sandbox/cache"
 export XDG_DATA_HOME="$sandbox/data"
 export XDG_STATE_HOME="$sandbox/state"
 export NIXBOX_CONFIG_DIR="$XDG_CONFIG_HOME/nixos"
-mkdir -p "$NIXBOX_CONFIG_DIR" "$XDG_CONFIG_HOME/nixbox"
-cat > "$XDG_CONFIG_HOME/nixbox/settings.json" <<'JSON'
-{"telemetry":{"enabled":false}}
-JSON
+# Let the app create a complete settings document. Disable telemetry via
+# its supported process override, rather than writing a partial config.
+export NIXBOX_NO_TELEMETRY=1
+unset WAYLAND_DISPLAY
+mkdir -p "$NIXBOX_CONFIG_DIR"
 cat > "$NIXBOX_CONFIG_DIR/flake.nix" <<'NIX'
 {
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
