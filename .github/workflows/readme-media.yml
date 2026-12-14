@@ -1,0 +1,39 @@
+name: Capture README media
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/readme-media.yml'
+      - 'scripts/capture-readme-media.sh'
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - channel: stable
+            target: github:SINGH-RAJVEER/nixbox/v0.5.5#nixbox
+          - channel: nightly
+            target: github:SINGH-RAJVEER/nixbox/nightly-20261213T200302Z.168#nixbox-nightly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Install capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool imagemagick
+      - name: Capture the app
+        env:
+          TARGET: ${{ matrix.target }}
+        run: xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/capture-readme-media.sh "$TARGET" "$RUNNER_TEMP/nixbox-media"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nixbox-${{ matrix.channel }}-screenshots
+          path: ${{ runner.temp }}/nixbox-media/
+          if-no-files-found: warn
+          retention-days: 7
