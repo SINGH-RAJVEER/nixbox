@@ -282,7 +282,7 @@ Do not describe a local commit as pushed. Compare `dev`, `master`, and their rem
 
 ## Release preparation
 
-The flake exposes `nixbox`, `nixbox-tui`, and `nixbox-cli` from the locked `stable-source` input, currently the `source-v0.5.4` snapshot of the `0.5.4` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` use the timestamp from the release or from the source revision when building a Git checkout. Apps and overlays use the same names. The default package and app select the stable GUI on Linux and the stable TUI on macOS. VM development and automated VM checks use nightly packages to exercise the checkout.
+The flake exposes `nixbox`, `nixbox-tui`, and `nixbox-cli` from the locked `stable-source` input, currently the `source-v0.5.5` snapshot of the `0.5.5` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` use the timestamp from the release or from the source revision when building a Git checkout. Apps and overlays use the same names. The default package and app select the stable GUI on Linux and the stable TUI on macOS. VM development and automated VM checks use nightly packages to exercise the checkout.
 
 Run `nix run .#nixbox` or `nix run .#nixbox-nightly` to choose the GUI channel. Use `nix profile install .#nixbox-cli-nightly` for the nightly CLI. Nightly Cargo GUI launchers select the `nixbox-nightly` output in their exact timestamped tag, so the stable default cannot redirect them to an older GUI.
 
