@@ -6,9 +6,9 @@ Install only the NixBox interfaces you want. The GUI and TUI use the shared engi
 | --- | --- |
 | `nixbox` | `nixbox-gui` |
 | `nixbox-tui` | `nixbox` |
-| `nixbox-cli` | `nixbox-cli` |
+| `nixbox-cli` | `nixbox-cli`, `nb` |
 
-Installing the GUI does not create terminal commands. The TUI package provides `nixbox`, which opens the terminal UI, and the CLI package provides `nixbox-cli`. Neither package registers shell detection. The CLI has no `--gui` or `--tui` option, and bare `nixbox-cli` shows CLI help. Open the GUI through the desktop entry or `nixbox-gui`.
+Installing the GUI does not create terminal commands. Run `nixbox` to open the TUI, or `nb` or `nixbox-cli` for CLI help. The short name `nb` is an installed command, not a separate flake output. Use `#nixbox-cli` for stable or `#nixbox-cli-nightly` for nightly.
 
 ## Install from the flake
 

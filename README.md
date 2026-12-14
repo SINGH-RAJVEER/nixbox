@@ -26,7 +26,7 @@ NixBox has three independently installed interfaces. Each package installs only 
 | ------- | ------- | ------------------------ |
 | `nixbox` | `nixbox-gui` | opens the desktop GUI |
 | `nixbox-tui` | `nixbox` | opens the terminal UI |
-| `nixbox-cli` | `nixbox-cli` | shows CLI help |
+| `nixbox-cli` | `nixbox-cli`, `nb` | shows CLI help |
 
 On Linux, install the desktop GUI from the flake to get its native libraries and runtime wrapper without configuring a build environment. The package includes a desktop entry and icon for application menus:
 
@@ -133,7 +133,7 @@ Installing a package writes a generated module before the rebuild starts. NixBox
 
 ## CLI
 
-Install the CLI separately with `nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli`. `nixbox-cli` shows help without arguments and never opens a GUI or TUI. It has no `--gui` or `--tui` option.
+Install the CLI separately with `nix profile add github:SINGH-RAJVEER/nixbox#nixbox-cli`. Run `nb` or `nixbox-cli` for help. Both accept the same commands and neither opens a GUI or TUI.
 
 ```sh
 nixbox-cli search ripgrep            # search the configured channel
