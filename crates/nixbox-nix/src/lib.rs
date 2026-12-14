@@ -21,7 +21,9 @@ pub use build::{
 	BuildEvent, NIXOS_HOST, flake_has_home_configuration, home_configuration_name,
 	home_manager_switch_cmd, nixos_rebuild_switch_cmd, rebuild,
 };
-pub use flakes::{FlakeDetails, FlakeHit, fetch_flake_details, search_flakes};
+pub use flakes::{
+	FlakeDetails, FlakeHit, fetch_flake_details, search_flakes, search_flakes_with_progress,
+};
 pub use manifest::{
 	FlakeManifest, FlakeOutput, ImportStatus, ManagedFile, ManagedFlakeFile, Manifest, PackageMode,
 	ensure_home_nix, ensure_imported, remove_import, write_home_integration, write_profile_module,
