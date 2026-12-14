@@ -116,7 +116,13 @@ fn draw_results(f: &mut Frame, area: Rect, app: &App) {
 	let items: Vec<ListItem> = app
 		.flake_results
 		.iter()
-		.map(|hit| ListItem::new(Line::from(Span::styled(hit.repo.clone(), t.name_style()))))
+		.map(|hit| {
+			let mut spans = vec![Span::styled(hit.repo.clone(), t.name_style())];
+			if !hit.evaluated {
+				spans.push(Span::styled("  outputs load on open", t.version_style()));
+			}
+			ListItem::new(Line::from(spans))
+		})
 		.collect();
 	let list = List::new(items)
 		.block(block)

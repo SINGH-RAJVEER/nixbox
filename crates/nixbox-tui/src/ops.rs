@@ -6,7 +6,7 @@ use nixbox_core::{
 	search::{catalog_cache_path, search_packages},
 };
 use nixbox_nix::{
-	flakes::{fetch_flake_details, search_flakes},
+	flakes::{FlakeHit, fetch_flake_details, search_flakes_with_progress},
 	scan::ScanTarget,
 	search::PackageCatalog,
 };
@@ -527,7 +527,12 @@ pub(crate) fn schedule_flake_search(app: &mut App, tx: mpsc::Sender<AppEvent>) {
 	app.flake_query = query.clone();
 	app.flake_search_task = Some(tokio::spawn(async move {
 		sleep(Duration::from_millis(250)).await;
-		match search_flakes(&query).await {
+		let progress_tx = tx.clone();
+		// Progress is best effort; the final result is always delivered.
+		let progress = move |hits| {
+			let _ = progress_tx.try_send(AppEvent::FlakeSearchProgress { epoch, hits });
+		};
+		match search_flakes_with_progress(&query, progress).await {
 			Ok(hits) => {
 				let _ = tx.send(AppEvent::FlakeSearchDone { epoch, hits }).await;
 			}
@@ -541,6 +546,25 @@ pub(crate) fn schedule_flake_search(app: &mut App, tx: mpsc::Sender<AppEvent>) {
 			}
 		}
 	}));
+}
+
+/// Shows a new ranking of search results. The selection follows its
+/// repository as the list re-sorts, so details already shown or loading stay
+/// valid; only a selection that left the list loads new details.
+pub(crate) fn show_flake_hits(app: &mut App, hits: Vec<FlakeHit>, tx: mpsc::Sender<AppEvent>) {
+	let selected = app
+		.flake_results
+		.get(app.flake_selected)
+		.map(|hit| hit.repo.clone());
+	app.flake_results = hits;
+	match selected.and_then(|repo| app.flake_results.iter().position(|hit| hit.repo == repo)) {
+		Some(index) => app.flake_selected = index,
+		None => {
+			app.flake_selected = 0;
+			app.flake_details = None;
+			schedule_flake_details(app, tx);
+		}
+	}
 }
 
 pub(crate) fn schedule_flake_details(app: &mut App, tx: mpsc::Sender<AppEvent>) {

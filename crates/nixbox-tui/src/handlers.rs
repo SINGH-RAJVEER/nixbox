@@ -15,7 +15,8 @@ use crate::nav::{
 use crate::ops::{
 	apply_queue, cancel_build, confirm_flake_choice, install_selected, install_selected_flake,
 	migrate_all, migrate_selected, migrate_selected_across, schedule_flake_details,
-	schedule_flake_search, schedule_search, sync_system, uninstall_selected, update_system,
+	schedule_flake_search, schedule_search, show_flake_hits, sync_system, uninstall_selected,
+	update_system,
 };
 use crate::options::{
 	handle_panel_key, on_build_ended, on_options_failed, on_options_loaded, open_options_panel,
@@ -658,16 +659,23 @@ pub(crate) fn handle_app_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: A
 				schedule_search(app, tx.clone());
 			}
 		}
+		AppEvent::FlakeSearchProgress { epoch, hits } => {
+			if epoch == app.flake_search_epoch {
+				show_flake_hits(app, hits, tx.clone());
+				let count = app.flake_results.len();
+				app.status = format!(
+					"{} GitHub flake matches for `{}` so far, still evaluating",
+					count, app.flake_query
+				);
+			}
+		}
 		AppEvent::FlakeSearchDone { epoch, hits } => {
 			if epoch == app.flake_search_epoch {
 				app.flake_search_task = None;
 				app.flake_searching = false;
-				app.flake_selected = 0;
-				app.flake_results = hits;
-				app.flake_details = None;
+				show_flake_hits(app, hits, tx.clone());
 				let count = app.flake_results.len();
 				app.status = format!("{} GitHub flake matches for `{}`", count, app.flake_query);
-				schedule_flake_details(app, tx.clone());
 			}
 		}
 		AppEvent::FlakeSearchFailed { epoch, error } => {

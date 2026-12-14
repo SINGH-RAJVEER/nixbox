@@ -118,6 +118,11 @@ pub(crate) enum AppEvent {
 	},
 	CatalogReady(Arc<PackageCatalog>),
 	CatalogFailed(String),
+	/// The ranked results so far, while slower flakes are still evaluating.
+	FlakeSearchProgress {
+		epoch: u64,
+		hits: Vec<FlakeHit>,
+	},
 	FlakeSearchDone {
 		epoch: u64,
 		hits: Vec<FlakeHit>,
