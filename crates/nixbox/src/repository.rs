@@ -131,12 +131,31 @@ impl Diff {
 	pub fn parse(text: &str) -> Self {
 		let diff::Diff {
 			lines: parsed,
-			files,
+			mut files,
 		} = diff::Diff::parse(text);
 		let mut lines = Vec::with_capacity(parsed.len());
+		// Where each parsed line lands once metadata is dropped.
+		let mut kept = Vec::with_capacity(parsed.len().saturating_add(1));
 		let (mut old, mut new) = (0, 0);
 		let mut largest = 0;
 		for (kind, raw) in parsed {
+			kept.push(lines.len());
+			// The file header names the path; the blob ids and `---`/`+++`
+			// lines only repeat it.
+			if kind == Line::Header
+				&& ["index ", "--- ", "+++ "]
+					.iter()
+					.any(|prefix| raw.starts_with(prefix))
+			{
+				continue;
+			}
+			let raw = match raw.strip_prefix("diff --git ") {
+				Some(header) if kind == Line::File => header
+					.split_once(" b/")
+					.map_or(header, |(_, path)| path)
+					.to_owned(),
+				_ => raw,
+			};
 			if kind == Line::Hunk {
 				(old, new) = hunk_start(&raw).unwrap_or((0, 0));
 			}
@@ -161,12 +180,19 @@ impl Diff {
 				emphasis: Vec::new(),
 			});
 		}
+		kept.push(lines.len());
 		emphasize(&mut lines);
-		let widest = lines
-			.iter()
-			.enumerate()
-			.max_by_key(|(_, line)| line.text.len())
-			.map_or(0, |(index, _)| index);
+		let widest_in = |range: Range<usize>| {
+			let start = range.start;
+			range
+				.max_by_key(|index| lines[*index].text.len())
+				.unwrap_or(start)
+		};
+		for file in &mut files {
+			file.lines = kept[file.lines.start]..kept[file.lines.end];
+			file.widest = widest_in(file.lines.clone());
+		}
+		let widest = widest_in(0..lines.len());
 		Self {
 			lines,
 			files,
@@ -544,6 +570,43 @@ mod tests {
 			assert!(diff.lines[index].emphasis.is_empty());
 		}
 		assert_eq!(diff.number_width, 3);
+	}
+
+	#[test]
+	fn file_headers_show_the_path_without_repeated_metadata() {
+		let diff = Diff::parse(
+			"diff --git a/home.nix b/home.nix\n\
+			 index 1..2 100644\n\
+			 --- a/home.nix\n\
+			 +++ b/home.nix\n\
+			 @@ -1 +1 @@\n\
+			 -old\n\
+			 +a much longer new line\n\
+			 diff --git a/new.nix b/new.nix\n\
+			 new file mode 100644\n\
+			 --- /dev/null\n\
+			 +++ b/new.nix\n\
+			 @@ -0,0 +1 @@\n\
+			 +[ ]\n",
+		);
+		let texts: Vec<&str> = diff.lines.iter().map(|line| line.text.as_ref()).collect();
+		assert_eq!(
+			texts,
+			[
+				"home.nix",
+				"@@ -1 +1 @@",
+				"-old",
+				"+a much longer new line",
+				"new.nix",
+				"new file mode 100644",
+				"@@ -0,0 +1 @@",
+				"+[ ]",
+			]
+		);
+		assert_eq!(diff.files[0].lines, 0..4);
+		assert_eq!(diff.files[0].widest, 3);
+		assert_eq!(diff.files[1].lines, 4..8);
+		assert_eq!(diff.widest, 3);
 	}
 
 	#[test]

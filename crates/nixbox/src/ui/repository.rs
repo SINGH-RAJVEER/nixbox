@@ -29,6 +29,11 @@ use crate::repository::{Change, DiffLine, Line, RepositoryAction};
 
 /// Width of the controls panel, in rems.
 const PANEL_WIDTH: f32 = 23.75;
+/// Height of one changed-file row, in rems.
+const FILE_ROW: f32 = 1.75;
+/// Changed files shown before the list scrolls. The list ends on a row
+/// boundary so no row is cut in half.
+const VISIBLE_FILES: f32 = 6.;
 
 pub fn render(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 	let controls = &app.repository;
@@ -262,8 +267,9 @@ fn changes(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		};
 		h_flex()
 			.id(("repository-file", index))
+			.flex_shrink_0()
+			.h(rems(FILE_ROW))
 			.px_6()
-			.py_1()
 			.gap_3()
 			.text_sm()
 			.cursor_pointer()
@@ -370,7 +376,7 @@ fn changes(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 			v_flex()
 				.id("repository-files")
 				.flex_shrink_0()
-				.max_h(rems(12.5))
+				.max_h(rems(FILE_ROW * VISIBLE_FILES))
 				.overflow_y_scroll()
 				.children(files),
 		)
@@ -380,8 +386,11 @@ fn changes(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 					.id("repository-status")
 					.flex_shrink_0()
 					.max_h(rems(10.))
+					.mt_2()
 					.px_6()
 					.py_2()
+					.border_t_1()
+					.border_color(theme.border)
 					.overflow_scroll()
 					.whitespace_nowrap()
 					.text_xs()
