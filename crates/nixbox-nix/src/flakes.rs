@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -12,6 +12,8 @@ use tokio::task::AbortHandle;
 use tokio::time::timeout;
 
 use crate::wiring::attr_name;
+
+mod omniflake;
 
 pub const MAX_FLAKE_RESULTS: usize = 20;
 const MAX_FLAKE_CANDIDATES: usize = 12;
@@ -420,6 +422,10 @@ pub async fn search_flakes_with_progress(
 	let candidates = gather_candidates(name_query, code_items, searches).await?;
 
 	let selected = select_candidates(name_query, candidates);
+	let mut tried: HashSet<String> = selected
+		.iter()
+		.map(|candidate| candidate.repo.to_lowercase())
+		.collect();
 	// The projects stand at their place before evaluation, which rarely moves
 	// them, so they show at once with their outputs unknown and settle in
 	// place. Code matches named otherwise appear once evaluated.
@@ -453,7 +459,72 @@ pub async fn search_flakes_with_progress(
 		ranked.extend(hit);
 		progress(ranked_hits(&ranked, &provisional));
 	}
+	if !ranked
+		.iter()
+		.any(|found| is_relevant(name_query, &found.hit))
+	{
+		// The named repository was already looked up directly.
+		tried.extend(named.iter().map(|repo| repo.to_lowercase()));
+		let mut tasks = tokio::task::JoinSet::new();
+		for candidate in omniflake_candidates(name_query, &tried).await {
+			let query = name_query.to_string();
+			tasks.spawn(async move { inspect_candidate(&query, candidate).await });
+		}
+		while let Some(result) = tasks.join_next().await {
+			if let Ok(Some(hit)) = result {
+				ranked.push(hit);
+				progress(ranked_hits(&ranked, &provisional));
+			}
+		}
+	}
 	Ok(ranked_hits(&ranked, &provisional))
+}
+
+/// Whether a hit matches the query by repository, owner or output name. Code
+/// search also returns flakes that only mention it.
+fn is_relevant(query: &str, hit: &FlakeHit) -> bool {
+	let modules = hit
+		.modules
+		.iter()
+		.filter_map(|path| path.split_once('.').map(|(_, name)| name));
+	repository_relevance(query, &hit.repo) > 0
+		|| hit
+			.packages
+			.iter()
+			.map(|package| package.attr.as_str())
+			.chain(modules)
+			.filter(|name| *name != "default")
+			.any(|name| output_name_score(query, name) > 0)
+}
+
+/// Candidates from the OmniFlake index, for a query GitHub search did not
+/// answer. A failure here leaves the GitHub results as they are.
+async fn omniflake_candidates(query: &str, tried: &HashSet<String>) -> Vec<Candidate> {
+	if normalize(query).is_empty() {
+		return Vec::new();
+	}
+	let found = async {
+		let names = omniflake::matches(query, tried).await?;
+		let known = repository_metadata(&names).await?;
+		let mut candidates = BTreeMap::new();
+		for name in &names {
+			if let Some(node) = known.get(&name.to_lowercase()) {
+				insert_candidate(&mut candidates, node, Sighting::Search);
+			}
+		}
+		anyhow::Ok(candidates)
+	}
+	.await;
+	match found {
+		Ok(candidates) => candidates
+			.into_values()
+			.filter(|candidate| !tried.contains(&candidate.repo.to_lowercase()))
+			.collect(),
+		Err(error) => {
+			tracing::warn!("OmniFlake search failed: {error:#}");
+			Vec::new()
+		}
+	}
 }
 
 /// The settled results and the projects still evaluating, best first.
@@ -1571,15 +1642,36 @@ fn balanced_block(source: &str, open: usize) -> Option<&str> {
 #[cfg(test)]
 mod tests {
 	use super::{
-		BranchRef, Candidate, EvaluatedOutputs, FlakeInspection, FlakePackage, GitObject,
+		BranchRef, Candidate, EvaluatedOutputs, FlakeHit, FlakeInspection, FlakePackage, GitObject,
 		GitTarget, MAX_FLAKE_CANDIDATES, RESERVED_CODE_CANDIDATES, RepositoryNode, Sighting,
 		best_output_score, classify_inputs, classify_output_names, compact_fragment,
 		evaluated_score, github_references, initial_score, insert_candidate,
-		inspection_from_evaluation, is_project, output_entries, output_name_score, pending_hit,
-		ranked_hits, repository_name_score, repository_reference, repository_searches,
+		inspection_from_evaluation, is_project, is_relevant, output_entries, output_name_score,
+		pending_hit, ranked_hits, repository_name_score, repository_reference, repository_searches,
 		select_candidates,
 	};
 	use std::collections::BTreeMap;
+
+	#[test]
+	fn only_a_name_match_keeps_the_omniflake_index_out_of_a_search() {
+		let hit = |repo: &str, package: &str| {
+			let inspection = FlakeInspection {
+				output_names: Vec::new(),
+				packages: vec![FlakePackage {
+					attr: package.into(),
+					name: package.into(),
+					version: "1".into(),
+				}],
+				system: "x86_64-linux".into(),
+				modules: Vec::new(),
+			};
+			FlakeHit::from_inspection(repo.into(), String::new(), None, None, inspection)
+		};
+
+		assert!(is_relevant("rex", &hit("o/rex", "default")));
+		assert!(is_relevant("rex", &hit("o/dotfiles", "rex")));
+		assert!(!is_relevant("rex", &hit("o/dotfiles", "default")));
+	}
 
 	fn candidate(repo: &str, stars: u64) -> Candidate {
 		Candidate {

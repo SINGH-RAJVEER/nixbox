@@ -185,6 +185,7 @@ craneLib.buildPackage (
 						lib.makeBinPath [
 							pkgs.gh
 							pkgs.git
+							pkgs.curl
 							pkgs.jujutsu
 							pkgs.nix
 						]
