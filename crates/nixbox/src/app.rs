@@ -85,6 +85,16 @@ pub enum Page {
 	Settings,
 }
 
+/// Aborts a runtime job when the gpui task awaiting it is dropped, which by
+/// itself would leave the job running.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+	fn drop(&mut self) {
+		self.0.abort();
+	}
+}
+
 pub struct NixboxApp {
 	pub keyboard: crate::keyboard::Keyboard,
 	pub keyboard_previous_page: Page,
@@ -738,6 +748,8 @@ impl NixboxApp {
 				})
 				.await
 			});
+			// A newer query drops this task, which must stop the search too.
+			let _abort = AbortOnDrop(job.abort_handle());
 			// Each ranking shows as it arrives. The channel closes when the
 			// search ends and drops its sender.
 			while let Some(hits) = progress_rx.recv().await {
@@ -815,6 +827,7 @@ impl NixboxApp {
 		let repo = hit.repo.clone();
 		self.flake_detail_task = Some(cx.spawn(async move |this, cx| {
 			let job = runtime.spawn(async move { fetch_flake_details(&hit).await });
+			let _abort = AbortOnDrop(job.abort_handle());
 			let result = match job.await {
 				Ok(result) => result.map_err(|error| error.to_string()),
 				Err(error) => Err(error.to_string()),
