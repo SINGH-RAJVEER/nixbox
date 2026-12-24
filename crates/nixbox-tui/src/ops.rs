@@ -7,6 +7,7 @@ use nixbox_core::{
 };
 use nixbox_nix::{
 	flakes::{FlakeHit, fetch_flake_details, search_flakes_with_progress},
+	github::{self, AccessError, DEVICE_URL, Gate, access_error},
 	scan::ScanTarget,
 	search::PackageCatalog,
 };
@@ -520,6 +521,16 @@ pub(crate) fn schedule_flake_search(app: &mut App, tx: mpsc::Sender<AppEvent>) {
 		return;
 	}
 
+	// The query runs once GitHub is reachable.
+	if app.github != Gate::Open {
+		app.flake_search_epoch += 1;
+		app.flake_detail_epoch += 1;
+		app.flake_searching = false;
+		app.flake_detail_loading = false;
+		app.flake_query = query;
+		return;
+	}
+
 	app.flake_searching = true;
 	app.flake_detail_loading = false;
 	app.flake_search_epoch += 1;
@@ -537,15 +548,103 @@ pub(crate) fn schedule_flake_search(app: &mut App, tx: mpsc::Sender<AppEvent>) {
 				let _ = tx.send(AppEvent::FlakeSearchDone { epoch, hits }).await;
 			}
 			Err(error) => {
-				let _ = tx
-					.send(AppEvent::FlakeSearchFailed {
+				let event = match access_error(&error) {
+					Some(problem) => AppEvent::GithubAccess(Some(problem)),
+					None => AppEvent::FlakeSearchFailed {
 						epoch,
 						error: error.to_string(),
-					})
-					.await;
+					},
+				};
+				let _ = tx.send(event).await;
 			}
 		}
 	}));
+}
+
+pub(crate) fn check_github_access(tx: mpsc::Sender<AppEvent>) {
+	tokio::spawn(async move {
+		let _ = tx
+			.send(AppEvent::GithubAccess(github::access().await))
+			.await;
+	});
+}
+
+/// Puts the browser behind a sign-in prompt, or lets it through again. A
+/// sign-in under way is left to finish.
+pub(crate) fn on_github_access(
+	app: &mut App,
+	problem: Option<AccessError>,
+	tx: mpsc::Sender<AppEvent>,
+) {
+	if matches!(app.github, Gate::SigningIn { .. }) {
+		return;
+	}
+	let Some(problem) = problem else {
+		if app.github != Gate::Open {
+			app.github = Gate::Open;
+			app.status = "GitHub is ready.".into();
+			schedule_flake_search(app, tx);
+		}
+		return;
+	};
+	app.status = match problem {
+		AccessError::Missing => github::INSTALL_HINT.into(),
+		AccessError::SignedOut => "Press Enter to sign in to GitHub.".into(),
+	};
+	// A failed sign-in keeps its reason through a recheck.
+	if !(problem == AccessError::SignedOut && matches!(app.github, Gate::SignedOut { .. })) {
+		app.github = problem.into();
+	}
+	if let Some(task) = app.flake_search_task.take() {
+		task.abort();
+	}
+	if let Some(task) = app.flake_detail_task.take() {
+		task.abort();
+	}
+	app.flake_search_epoch += 1;
+	app.flake_detail_epoch += 1;
+	app.flake_searching = false;
+	app.flake_detail_loading = false;
+	app.flake_results.clear();
+	app.flake_details = None;
+	app.flake_picker = None;
+	app.flake_selected = 0;
+}
+
+/// Enter on a blocked flake browser: starts the sign-in, reopens the browser
+/// page for one under way, or looks again for `gh`.
+pub(crate) fn continue_github_sign_in(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
+	match app.github {
+		Gate::Open => {}
+		Gate::Missing => check_github_access(tx.clone()),
+		Gate::SigningIn { ref code } => {
+			if code.is_some() {
+				github::open_url(DEVICE_URL);
+			}
+		}
+		Gate::SignedOut { .. } => {
+			app.github = Gate::SigningIn { code: None };
+			app.status = "Starting GitHub sign-in...".into();
+			let tx = tx.clone();
+			app.github_task = Some(tokio::spawn(async move {
+				let code_tx = tx.clone();
+				let result = github::login(move |code| {
+					let _ = code_tx.try_send(AppEvent::GithubCode(code));
+				})
+				.await
+				.map_err(|error| error.to_string());
+				let _ = tx.send(AppEvent::GithubSignedIn(result)).await;
+			}));
+		}
+	}
+}
+
+pub(crate) fn cancel_github_sign_in(app: &mut App) {
+	if let Some(task) = app.github_task.take() {
+		task.abort();
+	}
+	app.github = Gate::SignedOut { error: None };
+	app.status = "GitHub sign-in cancelled.".into();
 }
 
 /// Shows a new ranking of search results. The selection follows its
@@ -594,12 +693,14 @@ pub(crate) fn schedule_flake_details(app: &mut App, tx: mpsc::Sender<AppEvent>) 
 					.await;
 			}
 			Err(error) => {
-				let _ = tx
-					.send(AppEvent::FlakeDetailsFailed {
+				let event = match access_error(&error) {
+					Some(problem) => AppEvent::GithubAccess(Some(problem)),
+					None => AppEvent::FlakeDetailsFailed {
 						epoch,
 						error: error.to_string(),
-					})
-					.await;
+					},
+				};
+				let _ = tx.send(event).await;
 			}
 		}
 	}));
@@ -614,6 +715,24 @@ mod tests {
 	use nixbox_nix::flakes::{FlakeDetails, FlakePackage};
 	use tokio::sync::{mpsc, oneshot};
 	use tokio::time::timeout;
+
+	#[tokio::test]
+	async fn a_signed_out_browser_holds_the_query_until_github_is_ready() {
+		let mut app = test_app();
+		app.tab = Tab::Flakes;
+		let (tx, _rx) = mpsc::channel(8);
+		on_github_access(&mut app, Some(AccessError::SignedOut), tx.clone());
+		app.flake_input = VimInput::new("stylix".into());
+		schedule_flake_search(&mut app, tx.clone());
+		assert!(!app.flake_searching);
+		assert!(app.flake_search_task.is_none());
+		on_github_access(&mut app, None, tx);
+		assert_eq!(app.github, Gate::Open);
+		assert!(app.flake_searching);
+		if let Some(task) = app.flake_search_task.take() {
+			task.abort();
+		}
+	}
 
 	#[tokio::test]
 	async fn empty_query_clears_results_and_does_not_spawn_search() {

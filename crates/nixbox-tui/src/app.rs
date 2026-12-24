@@ -18,6 +18,7 @@ use nixbox_nix::Manifest;
 use nixbox_nix::{
 	build::BuildEvent,
 	flakes::{FlakeDetails, FlakeHit},
+	github::{AccessError, Gate},
 	options::OptionSet,
 	scan::ExternalPackage,
 	search::{PackageCatalog, SearchHit},
@@ -131,6 +132,10 @@ pub(crate) enum AppEvent {
 		epoch: u64,
 		error: String,
 	},
+	/// Whether `gh` can be used, from a check or a refused request.
+	GithubAccess(Option<AccessError>),
+	GithubCode(String),
+	GithubSignedIn(std::result::Result<(), String>),
 	FlakeDetailsDone {
 		epoch: u64,
 		details: Box<FlakeDetails>,
@@ -185,6 +190,9 @@ pub(crate) struct App {
 	pub(crate) flake_picker: Option<usize>,
 	pub(crate) install_checking: bool,
 	pub(crate) install_warning: Option<(QueuedOp, String, Vec<nixbox_core::options::OptionChange>)>,
+	/// Whether the flake browser can reach GitHub.
+	pub(crate) github: Gate,
+	pub(crate) github_task: Option<JoinHandle<()>>,
 	pub(crate) flake_search_epoch: u64,
 	pub(crate) flake_detail_epoch: u64,
 	pub(crate) flake_query: String,
@@ -281,6 +289,8 @@ impl App {
 			install_checking: false,
 			install_warning: None,
 			flake_details_scroll: 0,
+			github: Gate::Open,
+			github_task: None,
 			flake_search_epoch: 0,
 			flake_detail_epoch: 0,
 			flake_query: String::new(),
@@ -535,6 +545,9 @@ async fn event_loop(
 			if let Some(task) = app.flake_detail_task.take() {
 				task.abort();
 			}
+			if let Some(task) = app.github_task.take() {
+				task.abort();
+			}
 			if let Some(task) = app.catalog_task.take() {
 				task.abort();
 			}
@@ -555,7 +568,7 @@ async fn event_loop(
 			Some(build_ev) = build_rx.recv() => {
 				handle_app_event(&mut app, &tx, AppEvent::Build(build_ev));
 			}
-			_ = spinner_tick.tick(), if app.searching || app.catalog_loading || app.flake_searching || app.flake_detail_loading || app.nixos.loading || app.nixos.inspecting || app.options_loading() || app.session.is_building() || app.repository.busy => {
+			_ = spinner_tick.tick(), if app.searching || app.catalog_loading || app.flake_searching || app.flake_detail_loading || matches!(app.github, Gate::SigningIn { .. }) || app.nixos.loading || app.nixos.inspecting || app.options_loading() || app.session.is_building() || app.repository.busy => {
 				app.spinner_frame = app.spinner_frame.wrapping_add(1);
 			}
 		}
@@ -567,6 +580,9 @@ async fn event_loop(
 		handle.abort();
 	}
 	if let Some(handle) = app.flake_detail_task.take() {
+		handle.abort();
+	}
+	if let Some(handle) = app.github_task.take() {
 		handle.abort();
 	}
 	if let Some(handle) = app.catalog_task.take() {

@@ -115,7 +115,9 @@ This is expected. NixBox invalidates the catalog when the exact locked nixpkgs r
 
 ## GitHub flake search fails
 
-Verify the GitHub CLI and authentication:
+If the tab asks you to sign in, follow the prompt or run `nixbox-cli flake login`; see [Signing in](FLAKE_BROWSER.md#signing-in). A `GH_TOKEN` or `GITHUB_TOKEN` in the environment takes precedence over a sign-in, so unset a stale one first.
+
+To check the GitHub CLI and authentication by hand:
 
 ```sh
 command -v gh

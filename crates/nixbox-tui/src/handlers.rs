@@ -1,6 +1,7 @@
 use crossterm::event::{Event as CtEvent, KeyCode, KeyEventKind, KeyModifiers};
 use nixbox_config::{IndentStyle, InputMode};
 use nixbox_core::{BuildEnded, flake_choices};
+use nixbox_nix::github::{DEVICE_URL, Gate, open_url};
 use nixbox_nix::search::MAX_SEARCH_RESULTS;
 use tokio::sync::mpsc;
 
@@ -25,7 +26,12 @@ use crate::theme;
 use crate::vim::{VimInput, VimMode};
 
 pub(crate) fn handle_terminal_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: CtEvent) {
+	let previous = app.tab;
 	handle_key_event(app, tx, ev);
+	// Signing in may have happened elsewhere since the last visit.
+	if app.tab == Tab::Flakes && previous != Tab::Flakes && !app.should_quit {
+		crate::ops::check_github_access(tx.clone());
+	}
 	// Any key may have switched tabs; the NixOS tab loads on its first visit.
 	if app.tab == Tab::Nixos && !app.should_quit {
 		crate::nixos::ensure_loaded(app, tx);
@@ -121,6 +127,14 @@ fn handle_key_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: CtEvent) {
 
 	if app.tab == Tab::Flakes {
 		match key.code {
+			KeyCode::Esc if matches!(app.github, Gate::SigningIn { .. }) => {
+				crate::ops::cancel_github_sign_in(app);
+				return;
+			}
+			KeyCode::Enter if app.github != Gate::Open => {
+				crate::ops::continue_github_sign_in(app, tx);
+				return;
+			}
 			KeyCode::PageDown => {
 				app.flake_details_scroll = app.flake_details_scroll.saturating_add(10)
 			}
@@ -686,6 +700,30 @@ pub(crate) fn handle_app_event(app: &mut App, tx: &mpsc::Sender<AppEvent>, ev: A
 				app.flake_details = None;
 				app.flake_picker = None;
 				app.status = format!("flake search failed: {}", error);
+			}
+		}
+		AppEvent::GithubAccess(problem) => crate::ops::on_github_access(app, problem, tx.clone()),
+		AppEvent::GithubCode(code) => {
+			if matches!(app.github, Gate::SigningIn { .. }) {
+				app.status = format!("Enter {code} at {DEVICE_URL}");
+				app.github = Gate::SigningIn { code: Some(code) };
+				open_url(DEVICE_URL);
+			}
+		}
+		AppEvent::GithubSignedIn(result) => {
+			if matches!(app.github, Gate::SigningIn { .. }) {
+				app.github_task = None;
+				match result {
+					Ok(()) => {
+						app.github = Gate::Open;
+						app.status = "Signed in to GitHub.".into();
+						schedule_flake_search(app, tx.clone());
+					}
+					Err(error) => {
+						app.status = format!("GitHub sign-in failed: {error}");
+						app.github = Gate::SignedOut { error: Some(error) };
+					}
+				}
 			}
 		}
 		AppEvent::FlakeDetailsDone { epoch, details } => {

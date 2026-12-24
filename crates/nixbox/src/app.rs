@@ -27,6 +27,7 @@ use nixbox_nix::flakes::{
 	FlakeDetails, FlakeHit, FlakeOverview, fetch_flake_details_with_overview,
 	search_flakes_with_progress,
 };
+use nixbox_nix::github::{self, AccessError, DEVICE_URL, Gate, access_error};
 use nixbox_nix::options::OptionSet;
 use nixbox_nix::scan::ExternalPackage;
 use nixbox_nix::search::{MAX_SEARCH_RESULTS, PackageCatalog, SearchHit};
@@ -48,6 +49,16 @@ fn expand_home(path: &str) -> PathBuf {
 			.map(|home| home.join(rest.trim_start_matches('/')))
 			.unwrap_or_else(|| PathBuf::from(path)),
 		_ => PathBuf::from(path),
+	}
+}
+
+/// Ends a runtime job along with the gpui task awaiting it; dropping that
+/// task alone would leave the job running.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+	fn drop(&mut self) {
+		self.0.abort();
 	}
 }
 
@@ -86,16 +97,6 @@ pub enum Page {
 	Settings,
 }
 
-/// Aborts a runtime job when the gpui task awaiting it is dropped, which by
-/// itself would leave the job running.
-struct AbortOnDrop(tokio::task::AbortHandle);
-
-impl Drop for AbortOnDrop {
-	fn drop(&mut self) {
-		self.0.abort();
-	}
-}
-
 pub struct NixboxApp {
 	pub keyboard: crate::keyboard::Keyboard,
 	pub keyboard_previous_page: Page,
@@ -127,6 +128,10 @@ pub struct NixboxApp {
 	pub flake_picker_open: bool,
 	pub flake_searching: bool,
 	pub flake_detail_loading: bool,
+	/// Whether the flake browser can reach GitHub.
+	pub github: Gate,
+	/// The access check or sign-in under way. Dropping it ends `gh`.
+	github_task: Option<Task<()>>,
 	flake_epoch: u64,
 	/// Identifies the current search, apart from `flake_epoch`, so selecting
 	/// a result while slower flakes evaluate does not drop later rankings.
@@ -357,6 +362,8 @@ impl NixboxApp {
 			flake_picker_open: false,
 			flake_searching: false,
 			flake_detail_loading: false,
+			github: Gate::Open,
+			github_task: None,
 			flake_epoch: 0,
 			flake_search_epoch: 0,
 			flake_task: None,
@@ -453,6 +460,9 @@ impl NixboxApp {
 		}
 		if page == Page::Build {
 			self.scroll_log_to_end();
+		}
+		if page == Page::Flakes {
+			self.check_github_access(cx);
 		}
 		if page == Page::Nixos && !self.nixos.initialized {
 			self.reload_nixos(cx);
@@ -741,6 +751,12 @@ impl NixboxApp {
 			self.set_status("Search GitHub for flakes by content or project name.", cx);
 			return;
 		}
+		// The query runs once GitHub is reachable.
+		if self.github != Gate::Open {
+			self.flake_searching = false;
+			cx.notify();
+			return;
+		}
 		self.flake_searching = true;
 		let runtime = self.runtime.clone();
 		cx.notify();
@@ -775,8 +791,8 @@ impl NixboxApp {
 				});
 			}
 			let result = match job.await {
-				Ok(result) => result.map_err(|error| error.to_string()),
-				Err(error) => Err(error.to_string()),
+				Ok(result) => result.map_err(|error| (access_error(&error), error.to_string())),
+				Err(error) => Err((None, error.to_string())),
 			};
 			let _ = this.update(cx, |this, cx| {
 				if epoch != this.flake_search_epoch {
@@ -789,7 +805,8 @@ impl NixboxApp {
 							format!("{} GitHub flake matches for `{label}`.", hits.len()).into();
 						this.show_flake_hits(hits, cx);
 					}
-					Err(error) => {
+					Err((Some(problem), _)) => this.on_github_access(Some(problem), cx),
+					Err((None, error)) => {
 						this.flake_results.clear();
 						this.flake_selected = None;
 						this.clear_flake_details();
@@ -807,6 +824,106 @@ impl NixboxApp {
 		self.flake_overview = None;
 		self.flake_details = None;
 		self.flake_error = None;
+	}
+
+	// ── GitHub sign-in ──────────────────────────────────────────────────
+
+	/// Looks for a token again; signing in may have happened elsewhere.
+	pub fn check_github_access(&mut self, cx: &mut Context<Self>) {
+		// Tests set the state themselves rather than depend on the host's `gh`.
+		if cfg!(test) || matches!(self.github, Gate::SigningIn { .. }) {
+			return;
+		}
+		let job = self.runtime.spawn(github::access());
+		self.github_task = Some(cx.spawn(async move |this, cx| {
+			if let Ok(problem) = job.await {
+				let _ = this.update(cx, |this, cx| this.on_github_access(problem, cx));
+			}
+		}));
+	}
+
+	/// Puts the flake browser behind a sign-in prompt, or lets it through.
+	fn on_github_access(&mut self, problem: Option<AccessError>, cx: &mut Context<Self>) {
+		if matches!(self.github, Gate::SigningIn { .. }) {
+			return;
+		}
+		let Some(problem) = problem else {
+			if self.github != Gate::Open {
+				self.github = Gate::Open;
+				self.set_status("GitHub is ready.", cx);
+				self.schedule_flake_search(cx);
+			}
+			return;
+		};
+		// A failed sign-in keeps its reason through a recheck.
+		if !(problem == AccessError::SignedOut && matches!(self.github, Gate::SignedOut { .. })) {
+			self.github = problem.into();
+		}
+		self.flake_epoch = self.flake_epoch.wrapping_add(1);
+		self.flake_search_epoch = self.flake_search_epoch.wrapping_add(1);
+		self.flake_task = None;
+		self.flake_searching = false;
+		self.clear_flake_details();
+		self.flake_picker_open = false;
+		self.flake_results.clear();
+		self.flake_selected = None;
+		cx.notify();
+	}
+
+	/// The blocked browser's main action: sign in, reopen the browser page
+	/// for a sign-in under way, or look again for `gh`.
+	pub fn continue_github_sign_in(&mut self, cx: &mut Context<Self>) {
+		match self.github {
+			Gate::Open => {}
+			Gate::Missing => self.check_github_access(cx),
+			Gate::SigningIn { ref code } => {
+				if code.is_some() {
+					cx.open_url(DEVICE_URL);
+				}
+			}
+			Gate::SignedOut { .. } => self.sign_in_to_github(cx),
+		}
+	}
+
+	fn sign_in_to_github(&mut self, cx: &mut Context<Self>) {
+		self.github = Gate::SigningIn { code: None };
+		let (code_tx, mut code_rx) = tokio::sync::mpsc::unbounded_channel();
+		let job = self.runtime.spawn(github::login(move |code| {
+			let _ = code_tx.send(code);
+		}));
+		let abort = AbortOnDrop(job.abort_handle());
+		self.github_task = Some(cx.spawn(async move |this, cx| {
+			let _abort = abort;
+			while let Some(code) = code_rx.recv().await {
+				let _ = this.update(cx, |this, cx| {
+					this.github = Gate::SigningIn { code: Some(code) };
+					cx.open_url(DEVICE_URL);
+					cx.notify();
+				});
+			}
+			let result = match job.await {
+				Ok(result) => result.map_err(|error| error.to_string()),
+				Err(error) => Err(error.to_string()),
+			};
+			let _ = this.update(cx, |this, cx| match result {
+				Ok(()) => {
+					this.github = Gate::Open;
+					this.set_status("Signed in to GitHub.", cx);
+					this.schedule_flake_search(cx);
+				}
+				Err(error) => {
+					this.github = Gate::SignedOut { error: Some(error) };
+					cx.notify();
+				}
+			});
+		}));
+		cx.notify();
+	}
+
+	pub fn cancel_github_sign_in(&mut self, cx: &mut Context<Self>) {
+		self.github_task = None;
+		self.github = Gate::SignedOut { error: None };
+		self.set_status("GitHub sign-in cancelled.", cx);
 	}
 
 	/// Shows a new ranking of search results. The selection follows its
@@ -878,8 +995,8 @@ impl NixboxApp {
 				});
 			}
 			let result = match job.await {
-				Ok(result) => result.map_err(|error| format!("{error:#}")),
-				Err(error) => Err(error.to_string()),
+				Ok(result) => result.map_err(|error| (access_error(&error), format!("{error:#}"))),
+				Err(error) => Err((None, error.to_string())),
 			};
 			let _ = this.update(cx, |this, cx| {
 				// Every new selection or query bumps the epoch, so this is
@@ -898,7 +1015,8 @@ impl NixboxApp {
 						this.flake_details = Some(details);
 						this.settle_selected_flake();
 					}
-					Err(error) => {
+					Err((Some(problem), _)) => this.on_github_access(Some(problem), cx),
+					Err((None, error)) => {
 						this.flake_picker_open = false;
 						this.status = "Flake details failed.".into();
 						this.flake_error = Some(error);
@@ -1891,6 +2009,38 @@ pub(crate) mod tests {
 
 		cx.simulate_keystrokes(window, "ctrl-0");
 		assert_zoom(rem(cx), 100.);
+	}
+
+	#[gpui_kit::test]
+	async fn flakes_page_renders_every_github_sign_in_state(cx: &mut TestAppContext) {
+		use nixbox_nix::github::Gate;
+
+		let (app, handle, _runtime) = open(
+			cx,
+			Config::default(),
+			Manifest::default(),
+			size(px(1180.), px(760.)),
+		);
+		for gate in [
+			Gate::Missing,
+			Gate::SignedOut {
+				error: Some("expired".into()),
+			},
+			Gate::SigningIn { code: None },
+			Gate::SigningIn {
+				code: Some("AB12-CD34".into()),
+			},
+		] {
+			cx.update_window(handle.into(), |_, window, cx| {
+				app.update(cx, |app, cx| {
+					app.set_page(Page::Flakes, window, cx);
+					app.github = gate.clone();
+					cx.notify();
+				});
+				window.render_frame(cx);
+			})
+			.expect("window");
+		}
 	}
 
 	#[gpui_kit::test]

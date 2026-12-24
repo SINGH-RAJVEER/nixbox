@@ -5,11 +5,13 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-	AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-	StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+	AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement,
+	ParentElement as _, StatefulInteractiveElement as _, Styled as _, div,
+	prelude::FluentBuilder as _,
 };
 use nixbox_core::{FlakeOutputGroup, flake_output_groups};
 use nixbox_nix::flakes::{FlakeDetails, FlakeOutputKind, FlakeOverview};
+use nixbox_nix::github::{self, Gate};
 
 use super::{empty, muted, page_header, section};
 use crate::app::NixboxApp;
@@ -33,6 +35,23 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 			&app.flake_input,
 			IconName::Github,
 		));
+
+	if app.github != Gate::Open {
+		let prompt = render_github_gate(&app.github, cx);
+		return v_flex()
+			.size_full()
+			.child(header)
+			.child(search)
+			.child(
+				div()
+					.flex_1()
+					.min_h_0()
+					.border_t_1()
+					.border_color(cx.theme().border)
+					.child(prompt),
+			)
+			.into_any_element();
+	}
 
 	let hits = if app.flake_results.is_empty() {
 		let text = if app.flake_searching {
@@ -152,6 +171,87 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 				),
 		)
 		.into_any_element()
+}
+
+/// What stands in for the results while GitHub cannot be reached.
+fn render_github_gate(gate: &Gate, cx: &mut Context<NixboxApp>) -> impl IntoElement + use<> {
+	let column = v_flex()
+		.size_full()
+		.items_center()
+		.justify_center()
+		.gap_3()
+		.px_6();
+	let title = |text: &'static str| {
+		div()
+			.text_lg()
+			.font_weight(FontWeight::SEMIBOLD)
+			.child(text)
+	};
+	let proceed = |id: &'static str, label: &'static str, cx: &mut Context<NixboxApp>| {
+		Button::new(id)
+			.primary()
+			.label(label)
+			.on_click(cx.listener(|this, _, _, cx| this.continue_github_sign_in(cx)))
+	};
+	let cancel = |cx: &mut Context<NixboxApp>| {
+		Button::new("github-cancel")
+			.ghost()
+			.label("Cancel")
+			.on_click(cx.listener(|this, _, _, cx| this.cancel_github_sign_in(cx)))
+	};
+	match gate {
+		Gate::Open => column,
+		Gate::Missing => column
+			.child(title("GitHub CLI not found"))
+			.child(muted(github::INSTALL_HINT, cx))
+			.child(proceed("github-recheck", "Check again", cx)),
+		Gate::SignedOut { error } => column
+			.child(title("Sign in to GitHub"))
+			.child(muted("Searching flakes needs a GitHub account.", cx))
+			.when_some(error.clone(), |column, error| {
+				column.child(muted(error, cx))
+			})
+			.child(
+				proceed("github-sign-in", "Sign in with your browser", cx).icon(IconName::Github),
+			),
+		Gate::SigningIn { code: None } => column
+			.child(Spinner::new())
+			.child(muted("Asking GitHub for a code...", cx))
+			.child(cancel(cx)),
+		Gate::SigningIn { code: Some(code) } => {
+			let copied = code.clone();
+			column
+				.child(muted("Enter this code in your browser:", cx))
+				.child(
+					div()
+						.text_2xl()
+						.font_weight(FontWeight::BOLD)
+						.child(code.clone()),
+				)
+				.child(muted(github::DEVICE_URL, cx))
+				.child(
+					h_flex()
+						.gap_2()
+						.child(
+							Button::new("github-copy")
+								.label("Copy code")
+								.on_click(cx.listener(move |_, _, _, cx| {
+									cx.write_to_clipboard(ClipboardItem::new_string(
+										copied.clone(),
+									));
+								})),
+						)
+						.child(proceed("github-reopen", "Open browser", cx))
+						.child(cancel(cx)),
+				)
+				.child(
+					h_flex()
+						.gap_2()
+						.child(Spinner::new().xsmall())
+						.child(muted("Waiting for authorization", cx)),
+				)
+		}
+	}
 }
 
 /// The selected flake. GitHub's part shows as soon as it arrives; the outputs

@@ -4,6 +4,7 @@ pub mod dendritic;
 pub mod failure;
 pub mod flakes;
 pub mod format;
+pub mod github;
 pub mod hardware;
 pub mod inline;
 pub mod manifest;
