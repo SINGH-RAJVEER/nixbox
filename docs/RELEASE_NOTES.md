@@ -4,7 +4,6 @@ This file tracks the user-facing changes in each NixBox version published to cra
 
 ## Unreleased
 
-- Restored `nb` alongside `nixbox-cli` in the CLI package. The flake output remains `#nixbox-cli`.
 - Choose tabs or spaces, the space width, and the blank-line limit for generated Nix code. New inline profile and Home Manager PATH imports follow the saved style. Package and settings edits in existing modules follow the surrounding code.
 - Keep managed packages, flake outputs, and package options in their existing configuration files. The Experimental settings section and the CLI offer a verified migration preview.
 - Startup now checks the old and new configurations before deleting generated modules. If a package, compared option or build derivation changes, both targets keep their original files. NixBox also reports imports outside the configuration that need manual attention.
