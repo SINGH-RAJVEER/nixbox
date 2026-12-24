@@ -19,7 +19,10 @@ pub(crate) fn load(path: &Path) -> Result<Config> {
 		}
 		Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
 	};
-	serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))
+	let mut config: Config =
+		serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))?;
+	config.adopt_defaults();
+	Ok(config)
 }
 
 pub(crate) fn save(path: &Path, config: &Config) -> Result<()> {
@@ -106,6 +109,22 @@ mod tests {
 	use std::sync::{Arc, Barrier};
 
 	use super::*;
+
+	#[test]
+	fn older_files_take_the_new_defaults_once() {
+		let directory = tempfile::tempdir().expect("test directory");
+		let path = directory.path().join("settings.json");
+		let nightly = r#"{"channel":"x","target":"nixos-system","quick_install":false,"config_migration":false}"#;
+		fs::write(&path, nightly).expect("nightly settings");
+		let mut config = load(&path).expect("read nightly settings");
+		assert!(config.quick_install && config.config_migration);
+
+		config.quick_install = false;
+		config.config_migration = false;
+		save(&path, &config).expect("save opt out");
+		let saved = load(&path).expect("read opt out");
+		assert!(!saved.quick_install && !saved.config_migration);
+	}
 
 	#[test]
 	fn fresh_defaults_and_legacy_opt_out_are_distinct() {
