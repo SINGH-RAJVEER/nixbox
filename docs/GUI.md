@@ -47,15 +47,17 @@ The GUI uses [GPUI Kit](https://gpui-kit.com/) components for tabs, buttons, inp
 
 | Page | What it does |
 | --- | --- |
-| nixpkgs | Searches the package catalog for your locked nixpkgs revision, falling back to live `nix search` while the catalog is built. Each hit shows where it is already installed and has an Install button. |
-| Flakes | Searches GitHub for flakes. Selecting a hit loads its outputs grouped by family (packages, modules for each target, other outputs) and its inputs. Each output that fits the active target has an Install button; modules for the other target are dimmed. A flake with one compatible output can also be installed from the header button. |
+| nixpkgs | Searches the package catalog for your locked nixpkgs revision, falling back to live `nix search` while the catalog is built. Each hit shows where it is already installed and has an Install button. A package the configuration would refuse, or one that failed a rebuild before on the same nixpkgs revision, opens a **Before installing** dialog first. |
+| Flakes | Searches GitHub for flakes. Selecting a hit shows its GitHub details and inputs right away, then its outputs grouped by family (packages, modules for each target, other outputs) once Nix has evaluated them, which for a large repository can take minutes. Each output that fits the active target has an Install button; modules for the other target are dimmed. A flake with one compatible output can also be installed from the header button. When no GitHub account is signed in, the page offers to sign in through your browser instead; see [Signing in](FLAKE_BROWSER.md#signing-in). |
 | Installed | Packages nixbox manages, flake outputs, and packages declared in your own config, with a filter. Managed packages and flake outputs can be removed; hand-declared packages can be migrated one at a time or all at once. Hovering a hand-declared package's Migrate button opens a bubble that migrates it to the other target instead, for example a font declared for Home Manager into the NixOS system packages. Options on a managed or hand-declared package opens its Options page. |
 | Options | One package's module options, read from your configuration, with editors for the simple types. Staged changes are applied as one queued op. See [Package options](PACKAGE_OPTIONS.md). |
 | NixOS | Settings pages that name common options in plain words, the changed settings, and the whole schema as a namespace tree, with one search across them. Simple values are staged, reviewed, and applied as one NixOS rebuild. |
-| Queue | The running rebuild and every op waiting behind it. An op can be dropped before it runs, and Apply now restarts a queue left paused by a cancelled rebuild. |
-| Build | The output of the current or most recent rebuild, with a Cancel button while one runs and an Update system button otherwise. The Build tab shows a spinner while a rebuild runs, and a notification appears when it ends. |
+| Queue | The running rebuild and every op waiting behind it. An op can be dropped before it runs, and Apply now restarts a queue left paused by a cancelled rebuild, or by a failed rebuild that offers recovery actions. Dismissing the failure in the status bar only clears it; the queue stays paused until Apply now. With [quick install](QUICK_INSTALL.md) on, a **Sync system** button appears while quick-installed changes wait for a rebuild. |
+| Build | The output of the current or most recent rebuild, with a Cancel button while one runs and an Update system button otherwise. **Sync system** sits beside Update system while quick-installed changes wait for a rebuild. The Build tab shows a spinner while a rebuild runs, and a notification appears when it ends. After a rebuild failure NixBox recognises, **Recovery options** in the status bar lists the [recovery actions](REBUILD_FAILURES.md). |
 | Version control | Changed files and their full diff beside an editable commit message, local commits, explicit pushes, and optional GitHub repository creation. |
-| Settings | Grouped into sections separated by rules, each noting whether it is shared with the terminal UI and CLI or desktop-only. Nix configuration holds the configuration directory, host or output, install target, channel, and dendritic detection; Interface holds input mode and theme; Desktop window holds tab labels and the close button; then Privacy, Terminal applications, and Keyboard shortcuts, whose **Edit shortcuts** button opens the shortcut editor as a separate subpage. Lock notes appear only while a control is locked. Saved to `~/.config/nixbox/settings.json`. |
+| Settings | Grouped into sections separated by rules, each noting whether it is shared with the terminal UI and CLI or desktop-only. Nix configuration holds the configuration directory, host or output, install target, channel, dendritic detection, [Quick install](QUICK_INSTALL.md), the style for generated Nix code, and Configuration migration; Interface holds input mode and theme; Desktop window holds tab labels and the close button; then Privacy, Terminal applications, and Keyboard shortcuts, whose **Edit shortcuts** button opens the shortcut editor as a separate subpage. Lock notes appear only while a control is locked. Saved to `~/.config/nixbox/settings.json`. |
+
+In **Settings → Nix configuration**, with **Configuration migration** on, select **Preview and verify**. The tree lists the definitions and files for the selected install target. **Migrate and rebuild** becomes available after verification passes.
 
 Zoom scales text and layout together, carries across theme changes, and resets when the GUI restarts.
 
@@ -91,7 +93,7 @@ Installing, removing, migrating, and applying option changes all queue an op. Op
 
 ## Build progress
 
-The Build page groups the latest rebuild into preparation, configuration evaluation, downloads, builds, and activation. Each step shows its state, elapsed time, and expandable output. Downloads and builds can run together. Counts, downloaded bytes, and determinate progress come from Nix's structured log; evaluation and activation show an indeterminate bar because Nix reports no completion count for them.
+The Build page groups the latest rebuild into preparation, configuration evaluation, downloads, builds, and activation. Each step shows its state, elapsed time, and expandable output. Downloads and builds can run together. The download step completes as soon as every path Nix expects has been fetched, even while builds continue. Counts, downloaded bytes, and determinate progress come from Nix's structured log; evaluation and activation show an indeterminate bar because Nix reports no completion count for them.
 
 The current step opens automatically. Click a step to inspect its output or collapse it. Output follows the running step while it is open; inspecting an earlier step keeps that view in place. A failed rebuild opens the failed step and shows its error. Each step retains its latest 5,000 log lines. Cancel stops the rebuild process group.
 
@@ -110,6 +112,8 @@ Settings has the same Normal/Vim input mode choice as the TUI. Normal mode types
 | Delete, m, o, M in Installed | Remove the selected managed package/flake, migrate a declaration, migrate a declaration to the other target, or migrate all eligible declarations. Letter keys require Vim Normal mode or focus outside a text field; Delete edits text while typing. |
 | Ctrl-W / w, Ctrl-U / u, Ctrl-Z / U, r in Options | Apply, unset, discard, or reload. Plain letters act in Vim Normal mode. |
 | c in Build | Cancel the running build. |
+| u in Build | Update flake inputs and rebuild the system. |
+| s in Build or Queue | Sync system: rebuild the targets with quick-installed changes. |
 | Ctrl-Enter / Delete in Queue | Apply the queue / drop its selected operation. |
 | PageUp / PageDown | Scroll the installed list, flake details, options, queue, build log, or diff. |
 | r, e, p, h in Version control | Refresh review, edit the commit message, edit the push branch/bookmark, or edit GitHub repository details. |
@@ -130,7 +134,7 @@ Under **Settings > Privacy**, **Usage data** is the master switch. **App starts*
 
 ## Configuration location
 
-Settings shows the configuration directory nixbox edits and rebuilds. Type a path, where a leading `~` means your home directory, and press Enter or **Apply**, or pick a directory with **Browse**. **Use default** returns to `~/.config/nixos`. The directory must exist; NixBox warns when it has no `flake.nix`. Changing it reloads installed packages, flakes, and options from the new directory and restarts repository detection. It is refused while operations are queued or a rebuild runs, since those write to the current directory. When `NIXBOX_CONFIG_DIR` is set, it overrides the saved location and the field is read-only.
+Settings shows the configuration directory nixbox edits and rebuilds. Type a path, where a leading `~` means your home directory, and press Enter or **Apply**, or pick a directory with **Browse**. **Use default** returns to `~/.config/nixos`. The directory must exist; NixBox warns when it has no `flake.nix`. Changing it reloads installed packages, flakes, and options from the new directory and restarts repository detection. It is refused while operations are queued or a rebuild runs, since those write to the current directory, and while [recovery](REBUILD_FAILURES.md) has packages held back or a package search running. Work saved in `state.json` for another configuration blocks it too, unless the new directory is that configuration: switching to it picks the work up as a restart would, and a saved queue stays paused until **Apply now**. When `NIXBOX_CONFIG_DIR` is set, it overrides the saved location and the field is read-only.
 
 ## Configuration repository
 

@@ -19,6 +19,7 @@
 ├── flake.nix
 ├── flake.lock
 ├── devenv.nix
+├── devenv.yaml
 ├── devenv.lock
 ├── justfile
 └── .github/workflows/publish.yml
@@ -69,7 +70,7 @@ XDG_CONFIG_HOME=/tmp/nbx/config XDG_CACHE_HOME=/tmp/nbx/cache \
 
 `just ci` also runs `just telemetry-ci`, covering the shared collector and optional Axum receiver. The receiver feature is off in ordinary application builds. Run it separately with `cargo run -p nixbox-core --features telemetry-receiver --example telemetry-receiver` inside `devenv shell`; [Optional telemetry](TELEMETRY_PLAN.md#running-the-axum-receiver) documents its binding, storage, limits, and release-build command.
 
-[`deploy/cloudflare`](../deploy/cloudflare) contains the Cloudflare Worker receiver; [Cloudflare Worker receiver](TELEMETRY_PLAN.md#cloudflare-worker-receiver) covers testing and deployment. All interfaces compile the same recipient constant, `https://telemetry.rajveer.tech/v1/telemetry`; server configuration does not change an installed client's recipient. Local telemetry tests inject loopback receivers and must never send to the public service.
+[`telemetry`](../telemetry) contains the Cloudflare Worker receiver; [Cloudflare Worker receiver](TELEMETRY_PLAN.md#cloudflare-worker-receiver) covers testing and deployment. All interfaces compile the same recipient constant, `https://telemetry.rajveer.tech/v1/telemetry`; server configuration does not change an installed client's recipient. Local telemetry tests inject loopback receivers and must never send to the public service.
 
 Collector tests inject a local destination and consent source, exercise actual HTTP delivery and SQLite ingestion, and never contact a production endpoint. Debug/test, CI, and VM application runs suppress delivery. Production has no runtime endpoint override. The public recipient is configured, while verifying the deployed service remains a release step separate from passing local tests.
 
@@ -79,7 +80,7 @@ The supported development path is the pinned devenv shell:
 devenv shell
 ```
 
-`devenv.nix` defines the project's development environment, including stable Rust from nixpkgs with `rustc`, Cargo, Clippy, rustfmt, Rust Analyzer, and Rust source. No `devenv.yaml` is needed: devenv supplies its default package input and records its exact revision in the generated `devenv.lock`. The Rust source path comes from nixpkgs through the Rust module, without a separate Rust overlay input. The environment supplies Bash, `just`, and `cargo-nextest` for build and test recipes; Nix, `nixd`, and `nil` for Nix development; `nixos-rebuild` and `home-manager` for rebuild commands and the VM recipes; and Git, Jujutsu, GitHub CLI, and OpenSSH for configuration repositories and remotes. The native GUI has pkg-config, fontconfig, freetype, Vulkan, Wayland, xkbcommon, X11, and xcb, with runtime libraries on `LD_LIBRARY_PATH`. `desktop-file-validate` checks the packaged desktop entry. With direnv installed, `.envrc` can enter this environment automatically after `direnv allow`.
+`devenv.nix` defines the project's development environment, including the stable Rust toolchain with `rustc`, Cargo, Clippy, rustfmt, Rust Analyzer, and Rust source. `devenv.yaml` adds the `rust-overlay` input the toolchain comes from, and `devenv.lock` records the exact revisions. The environment supplies Bash, `just`, and `cargo-nextest` for build and test recipes; Nix, `nixd`, and `nil` for Nix development; `nixos-rebuild` and `home-manager` for rebuild commands and the VM recipes; and Git, Jujutsu, GitHub CLI, and OpenSSH for configuration repositories and remotes. The native GUI has pkg-config, fontconfig, freetype, Vulkan, Wayland, xkbcommon, X11, and xcb, with runtime libraries on `LD_LIBRARY_PATH`. `desktop-file-validate` checks the packaged desktop entry. With direnv installed, `.envrc` can enter this environment automatically after `direnv allow`.
 
 Privileged rebuilds use the host's configured sudo wrapper. The VM launcher and NixOS test driver obtain QEMU and their Python environment from the Nix derivations, so they do not require separate shell packages. Running the native GUI requires a desktop session and a working host Vulkan driver.
 
@@ -96,10 +97,9 @@ Using the shell matters on NixOS because a Rustup toolchain can retain linker wr
 | `just check` | Type-check the workspace, except the GUI, without code generation. |
 | `just test` | Run the workspace test suite, except the GUI's. |
 | `just release-cli` | Build the `nixbox-cli` release binary. |
-| `just run` | Start the debug terminal UI. |
+| `just tui` | Start the debug terminal UI. |
 | `just fmt` | Format every crate with rustfmt. |
 | `just lint` | Run Clippy for the workspace and deny warnings. |
-| `just fix` | Run formatting and linting. Despite the name, Clippy is not invoked with automatic fixes. |
 | `just gui` | Start the debug desktop GUI. Needs the devenv shell. |
 | `just gui-ci` | Lint and test the desktop `nixbox` crate on its own. |
 | `just release-gui` | Build the desktop `nixbox` release binary. |
@@ -113,7 +113,7 @@ Using the shell matters on NixOS because a Rustup toolchain can retain linker wr
 | `just vm` | Build and boot the test VM. |
 | `just vm-fresh` | Boot the test VM from a clean disk. |
 | `just vm-clean` | Delete the test VM's disk image and build result. |
-| `just vm-test` | Run the automated VM check. |
+| `just vm-test` | Run the KVM guest checks that CI runs on pull requests to `dev` and `master`. |
 
 The pre-commit gate is:
 
@@ -152,9 +152,9 @@ The project does not contain end-to-end terminal snapshot tests. Unit tests cann
 For an existing dendritic configuration, use the independent copy-and-test workflow:
 
 ```sh
-just vm-dendritic-seed ~/.config/nixos-dendritic
-just vm-dendritic-cli --target nixos install hello --no-rebuild --yes
-just vm-dendritic-cli --target home-manager install cowsay --no-rebuild --yes
+bash vm/dendritic.sh seed ~/.config/nixos-dendritic
+devenv shell -- bash vm/dendritic.sh cli --target nixos install hello --no-rebuild --yes
+devenv shell -- bash vm/dendritic.sh cli --target home-manager install cowsay --no-rebuild --yes
 just vm-dendritic-build
 just vm-dendritic
 ```
@@ -204,7 +204,12 @@ A handful of settings in `vm/guest.nix` are what make the guest usable, and none
 
 `vm/guest.nix` is shared by the outer VM and the copy seeded inside it. A rebuild started in the guest stops any unit the new configuration does not declare, so the two have to agree about `virtualisation` or the switch would unmount the Nix store out from under itself.
 
-`just vm-test` boots the same machine headless and drives it with the NixOS test driver. Those VMs have no network, so it covers what works offline: `status`, `doctor`, `scan`, `migrate`, `list`, `remove`, `apply`, `config`, the confirmation guard, `--dry-run`, and — because the guest registry pins nixpkgs to a store path — `search` and `install` as far as the managed file. It also drives the TUI's options panel through tmux: opening `git`'s options, staging and applying `programs.git.lfs.enable`, checking the settings module, its import, and Git tracking, confirming that `nix eval` reads the value back, and unsetting it again. A real rebuild is the one thing it cannot do, since anything outside the system closure would have to come from a substituter, so `just vm` is where the `install`/`migrate`/`remove` round trip gets exercised against an actual `nixos-rebuild switch`.
+`just vm-test` runs two offline KVM guests, one at a time. Pull requests to `dev` and `master` run the same checks. To rerun just one, use `nix build -L --no-link .#checks.x86_64-linux.upgrade` or replace `upgrade` with `cli`.
+
+- `upgrade` starts with legacy Home Manager and NixOS modules. It checks that unsafe imports and changed evaluations block deletion, previews a migration, then tests automatic adoption, package edits and real profile builds.
+- `cli` checks the seeded configuration, package operations, quick installs and flake edits. It drives the TUI in tmux, sets `programs.git.lfs.enable` in `configuration.nix`, checks the value with `nix eval` and unsets it again.
+
+The guests use the pinned nixpkgs and preloaded closures. Use `just vm` for an interactive `nixos-rebuild switch` that needs additional downloads.
 
 Only `nixos-rebuild build-vm` is ever used here; it builds and never activates, so your own system is untouched. Do not run `nixos-rebuild switch` against `.#nixbox-testvm` — that would apply the test machine's configuration, passwordless sudo and all, to your host.
 
@@ -282,7 +287,7 @@ Do not describe a local commit as pushed. Compare `dev`, `master`, and their rem
 
 ## Release preparation
 
-The flake exposes `nixbox`, `nixbox-tui`, and `nixbox-cli` from the locked `stable-source` input, currently the `source-v0.5.5` snapshot of the `0.5.5` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` use the timestamp from the release or from the source revision when building a Git checkout. Apps and overlays use the same names. The default package and app select the stable GUI on Linux and the stable TUI on macOS. VM development and automated VM checks use nightly packages to exercise the checkout.
+The flake exposes `nixbox`, `nixbox-tui`, and `nixbox-cli` from the locked `stable-source` input, currently the `source-v0.6.0` snapshot of the `0.6.0` release. `nixbox-nightly`, `nixbox-tui-nightly`, and `nixbox-cli-nightly` use the timestamp from the release or from the source revision when building a Git checkout. Apps and overlays use the same names. The default package and app select the stable GUI on Linux and the stable TUI on macOS. VM development and automated VM checks use nightly packages to exercise the checkout.
 
 Run `nix run .#nixbox` or `nix run .#nixbox-nightly` to choose the GUI channel. Use `nix profile install .#nixbox-cli-nightly` for the nightly CLI. Nightly Cargo GUI launchers select the `nixbox-nightly` output in their exact timestamped tag, so the stable default cannot redirect them to an older GUI.
 
@@ -310,6 +315,8 @@ Before merging a stable release into `master`:
 6. Inspect the Jujutsu diff and commit only the intended release files.
 7. Merge the verified `dev` commit into `master` through the project's normal review workflow.
 
+Pull requests into `master` must come from `dev`. The `Require dev as the source branch` check in `.github/workflows/master-source.yml` fails for any other source branch, and the `master` ruleset requires it, so every change ships in a nightly before it reaches stable. Prepare stable promotions, including the version bump and the `stable-source` pin, on `dev`.
+
 `.github/workflows/publish.yml` runs on pushes and pull requests for `master` and `dev`. A preparation job chooses stable for `master` and nightly for `dev`. For nightly builds it uses the source commit's UTC timestamp and workflow run number, then every check and publish job applies the corresponding exact Cargo version. Both identifiers stay fixed across retries. The preparation job rejects nightly manifests on `master` until explicitly promoted with `--stable`.
 
 The `nix` job installs Nix and builds the lightweight `checks.x86_64-linux.build-jobs` and `checks.x86_64-linux.release-channels` checks against the locked nixpkgs revision. The channel check verifies versions, separate source trees, the stable GUI default, app targets, and overlay aliases.
@@ -324,7 +331,7 @@ After all nightly crates publish, the workflow updates the single [NixBox Nightl
 
 Install a stable Cargo release with `cargo install nixbox --version 0.4.5`. For a nightly Cargo install, copy the exact prerelease version from the rolling page, for example `cargo install nixbox --version '=0.4.6-nightly.20261025T013000Z.123'`. Substitute `nixbox-cli` or `nixbox-tui` for either terminal interface. Pin a Nix install to a stable tag such as `github:SINGH-RAJVEER/nixbox/v0.4.5` or to a nightly tag such as `github:SINGH-RAJVEER/nixbox/nightly-20261025T013000Z.123#nixbox-cli-nightly`. Use an actual published tag when installing.
 
-The workspace denies every `pedantic` and `nursery` lint, and those sets change between Rust releases. The development shell uses nixpkgs's stable Rust packages and the release workflow installs upstream stable Rust. The shell's package versions are pinned through `devenv.lock`; use `devenv update nixpkgs` to refresh them when needed. Run rustc and Clippy from the same shell so they remain compatible.
+The workspace denies every `pedantic` and `nursery` lint, and those sets change between Rust releases. The development shell and the release workflow both use stable Rust. CI picks up a new release as soon as it is out. The shell is pinned through `devenv.lock`, so run `devenv update` to catch up once `rust-overlay` publishes the release. Run rustc and Clippy from the same shell so they remain compatible.
 
 Before merging a release into `master`, confirm the workspace version is newer than every published crate version. Publishing skips a version that already exists on crates.io.
 

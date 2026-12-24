@@ -1,10 +1,13 @@
+use nixbox_config::IndentStyle;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, List, ListItem, ListState};
 
 use super::titled_panel;
-use crate::app::{App, CHANNELS, INPUT_MODES, SettingsPage, TARGETS};
+use crate::app::{
+	App, CHANNELS, INPUT_MODES, NIX_INDENTS, SettingsPage, TARGETS, nix_indent_label,
+};
 use crate::theme;
 
 pub(super) fn draw_settings_popup(f: &mut Frame, app: &App) {
@@ -12,14 +15,19 @@ pub(super) fn draw_settings_popup(f: &mut Frame, app: &App) {
 	let area = f.area();
 	let popup_width: u16 = if matches!(
 		app.settings_page,
-		SettingsPage::Telemetry | SettingsPage::TelemetryPreview | SettingsPage::Shortcuts
+		SettingsPage::Telemetry
+			| SettingsPage::TelemetryPreview
+			| SettingsPage::Shortcuts
+			| SettingsPage::Migration
 	) {
 		76
 	} else {
 		42
 	};
 	let (title, labels, selected) = settings_content(app);
-	let popup_height = labels.len() as u16 + 2;
+	let popup_height = u16::try_from(labels.len())
+		.unwrap_or(u16::MAX)
+		.saturating_add(2);
 	let x = area.x + area.width.saturating_sub(popup_width) / 2;
 	let y = area.y + area.height.saturating_sub(popup_height) / 2;
 	let popup_area = Rect::new(
@@ -53,31 +61,27 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			" Settings ",
 			vec![
 				format!(
-					"  {:<12} {}  ›",
+					"  {:<13} {}  ›",
 					"Input mode",
 					app.session.engine.config.input_mode.label()
 				),
-				format!("  {:<12} {}  ›", "Theme", theme::ALL[app.theme_index].name),
+				format!("  {:<13} {}  ›", "Theme", theme::ALL[app.theme_index].name),
 				format!(
-					"  {:<12} {}  ›",
+					"  {:<13} {}  ›",
 					"Target",
 					app.session.engine.config.target.label()
 				),
 				format!(
-					"  {:<12} {}  ›",
+					"  {:<13} {}  ›",
 					"Channel", app.session.engine.config.channel
 				),
 				format!(
-					"  {:<12} {}  >",
+					"  {:<13} {}  >",
 					"Usage data",
-					if app.session.engine.config.telemetry.enabled {
-						"On"
-					} else {
-						"Off"
-					}
+					on_off(app.session.engine.config.telemetry.enabled)
 				),
 				format!(
-					"  {:<12} {}  >",
+					"  {:<13} {}  >",
 					"Configuration",
 					app.session
 						.engine
@@ -87,7 +91,26 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 						.or(app.session.engine.config.home_configuration.as_deref())
 						.unwrap_or("Select output")
 				),
+				format!(
+					"  {:<13} {}",
+					"Quick install",
+					on_off(app.session.engine.config.quick_install)
+				),
+				format!(
+					"  {:<13} {}",
+					"Migration",
+					on_off(app.session.engine.config.config_migration)
+				),
+				format!("  {:<13} {}  >", "Preview", "Migration"),
 				format!("  {:<12} {}  >", "Shortcuts", "View"),
+				format!(
+					"  {:<13} {}  >",
+					"Nix indent",
+					nix_indent_label(
+						app.session.engine.config.nix_format.indent,
+						app.session.engine.config.nix_format.indent_width
+					)
+				),
 			],
 			selected,
 		),
@@ -171,11 +194,37 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			));
 			(" Usage data ", labels, selected)
 		}
+		SettingsPage::Migration => {
+			let mut labels = vec![
+				"  Verify preview or retry planning".into(),
+				"  Migrate and rebuild".into(),
+			];
+			labels.extend(app.migration.lines());
+			let selected = selected.min(labels.len() - 1);
+			(" Configuration migration ", labels, selected)
+		}
 		SettingsPage::Shortcuts => (
 			" Keyboard shortcuts ",
 			crate::shortcuts::lines(app.session.engine.config.input_mode),
 			selected,
 		),
+		SettingsPage::NixIndent => {
+			let format = app.session.engine.config.nix_format;
+			(
+				" Nix indent ",
+				NIX_INDENTS
+					.iter()
+					.map(|&(indent, width)| {
+						option_label(
+							&nix_indent_label(indent, width),
+							indent == format.indent
+								&& (indent == IndentStyle::Tabs || width == format.indent_width),
+						)
+					})
+					.collect(),
+				selected,
+			)
+		}
 		SettingsPage::TelemetryPreview => (
 			" Synthetic example, nothing sent ",
 			nixbox_core::telemetry::preview()
@@ -204,6 +253,10 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 		lines.push(line);
 	}
 	lines
+}
+
+fn on_off(enabled: bool) -> &'static str {
+	if enabled { "On" } else { "Off" }
 }
 
 fn option_label(label: &str, selected: bool) -> String {

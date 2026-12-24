@@ -331,7 +331,10 @@ async fn collector_delivers_through_axum_into_sqlite() {
 		let _ = stopped.await;
 	}));
 	assert!(
-		reqwest::get(format!("{base}/health"))
+		http_client(false)
+			.expect("HTTP client")
+			.get(format!("{base}/health"))
+			.send()
 			.await
 			.expect("health")
 			.status()

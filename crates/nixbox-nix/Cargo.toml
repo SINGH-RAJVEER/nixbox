@@ -19,4 +19,10 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 libc = { workspace = true }
+directories = { workspace = true }
+nixbox-config = { path = "../nixbox-config", version = "0.6.0" }
 rnix = "0.14"
+rowan = "0.16"
+
+[dev-dependencies]
+tempfile = { workspace = true }

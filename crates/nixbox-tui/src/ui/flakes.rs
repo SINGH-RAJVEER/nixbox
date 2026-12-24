@@ -8,6 +8,7 @@ use super::{SPINNER, titled_panel};
 use crate::app::App;
 use nixbox_core::{FlakeOutputGroup, flake_output_groups};
 use nixbox_nix::flakes::FlakeOutputKind;
+use nixbox_nix::github::{self, Gate};
 
 pub(super) fn draw_output_picker(f: &mut Frame, app: &App) {
 	let (Some(index), Some(details)) = (app.flake_picker, app.flake_details.as_ref()) else {
@@ -86,6 +87,15 @@ fn draw_results(f: &mut Frame, area: Rect, app: &App) {
 	let t = app.theme();
 	let block = titled_panel(t, Span::styled("GitHub flakes", t.title_style()));
 	let dim = Style::default().add_modifier(Modifier::DIM);
+	if app.github != Gate::Open {
+		f.render_widget(
+			Paragraph::new(github_lines(app))
+				.block(block)
+				.wrap(Wrap { trim: false }),
+			area,
+		);
+		return;
+	}
 	if app.flake_searching && app.flake_results.is_empty() {
 		let spinner = SPINNER[app.spinner_frame % SPINNER.len()];
 		f.render_widget(
@@ -116,7 +126,13 @@ fn draw_results(f: &mut Frame, area: Rect, app: &App) {
 	let items: Vec<ListItem> = app
 		.flake_results
 		.iter()
-		.map(|hit| ListItem::new(Line::from(Span::styled(hit.repo.clone(), t.name_style()))))
+		.map(|hit| {
+			let mut spans = vec![Span::styled(hit.repo.clone(), t.name_style())];
+			if !hit.evaluated {
+				spans.push(Span::styled("  outputs load on open", t.version_style()));
+			}
+			ListItem::new(Line::from(spans))
+		})
 		.collect();
 	let list = List::new(items)
 		.block(block)
@@ -125,6 +141,62 @@ fn draw_results(f: &mut Frame, area: Rect, app: &App) {
 	let mut state = ListState::default();
 	state.select(Some(app.flake_selected));
 	f.render_stateful_widget(list, area, &mut state);
+}
+
+/// What stands in for the results while GitHub cannot be reached.
+fn github_lines(app: &App) -> Vec<Line<'_>> {
+	let t = app.theme();
+	let dim = Style::default().add_modifier(Modifier::DIM);
+	match &app.github {
+		Gate::Open => Vec::new(),
+		Gate::Missing => vec![
+			Line::from(Span::styled("GitHub CLI not found", t.title_style())),
+			Line::raw(""),
+			Line::raw(github::INSTALL_HINT),
+			Line::raw(""),
+			Line::from(Span::styled("Enter  check again", dim)),
+		],
+		Gate::SignedOut { error } => {
+			let mut lines = vec![
+				Line::from(Span::styled("Sign in to GitHub", t.title_style())),
+				Line::raw(""),
+				Line::raw("Searching flakes needs a GitHub account."),
+				Line::raw(""),
+			];
+			if let Some(error) = error {
+				lines.push(Line::from(Span::styled(error.as_str(), dim)));
+				lines.push(Line::raw(""));
+			}
+			lines.push(Line::from(Span::styled(
+				"Enter  sign in with your browser",
+				dim,
+			)));
+			lines
+		}
+		Gate::SigningIn { code: None } => vec![Line::from(vec![
+			Span::styled(
+				format!(" {} ", SPINNER[app.spinner_frame % SPINNER.len()]),
+				t.version_style(),
+			),
+			Span::styled("Asking GitHub for a code…", dim),
+		])],
+		Gate::SigningIn { code: Some(code) } => vec![
+			Line::raw("Enter this code in your browser:"),
+			Line::raw(""),
+			Line::from(Span::styled(code.as_str(), t.title_style())),
+			Line::raw(""),
+			Line::raw(github::DEVICE_URL),
+			Line::raw(""),
+			Line::from(Span::styled(
+				format!(
+					"{} waiting for authorization",
+					SPINNER[app.spinner_frame % SPINNER.len()]
+				),
+				dim,
+			)),
+			Line::from(Span::styled("Enter  reopen browser    Esc  cancel", dim)),
+		],
+	}
 }
 
 fn draw_details(f: &mut Frame, area: Rect, app: &App) {

@@ -7,7 +7,7 @@ use nixbox_nix::settings::OptionPath;
 use nixbox_nix::system_options::{EditableOption, InspectedValue, SystemOption, format_preview};
 
 use crate::hardware::HardwareFilter;
-use crate::options::{NIXOS_HOST, locked_reason};
+use crate::options::locked_reason;
 
 /// The most options one editor group evaluates at once.
 pub const GROUP_LIMIT: usize = 48;
@@ -260,13 +260,6 @@ pub fn sibling_group(
 		.collect()
 }
 
-/// Whether nixbox's NixOS rebuild applies `host`'s configuration, so its
-/// options may be edited.
-#[must_use]
-pub fn host_is_editable(host: &str) -> bool {
-	host == NIXOS_HOST
-}
-
 /// Why an inspected option cannot be edited, or `None` when it can.
 #[must_use]
 pub fn edit_lock(option: &EditableOption) -> Option<String> {
@@ -281,6 +274,23 @@ pub fn edit_lock(option: &EditableOption) -> Option<String> {
 				.is_none()
 				.then(|| "value too large to edit here".into())
 		}),
+	}
+}
+
+/// Whether nixbox's NixOS rebuild applies `host`, given the configured one.
+#[must_use]
+pub fn rebuilds_host(host: &str, configured: Option<&str>) -> bool {
+	host == configured.unwrap_or(crate::options::NIXOS_HOST)
+}
+
+/// Why `option` cannot be changed on the open host, or `None` when it can.
+/// A host nixbox does not rebuild locks every option.
+#[must_use]
+pub fn host_edit_lock(rebuilt: bool, option: &EditableOption) -> Option<String> {
+	if rebuilt {
+		edit_lock(option)
+	} else {
+		Some("host not rebuilt by nixbox".into())
 	}
 }
 
@@ -664,7 +674,5 @@ mod tests {
 			edit_lock(&owned).as_deref(),
 			Some("set in configuration.nix")
 		);
-		assert!(host_is_editable(NIXOS_HOST));
-		assert!(!host_is_editable("workstation"));
 	}
 }

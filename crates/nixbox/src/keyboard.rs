@@ -58,6 +58,7 @@ shortcuts! {
 	ReloadOptions, "reload-options", "Reload options", "Options", ["r"];
 	CancelBuild, "cancel-build", "Cancel build", "Build", ["c"];
 	UpdateSystem, "update-system", "Update flake inputs and rebuild the system", "Build", ["u"];
+	SyncSystem, "sync-system", "Rebuild the system with quick-installed changes", "Build", ["s"];
 	ApplyQueue, "apply-queue", "Apply queued operations", "Queue", ["ctrl-enter"];
 	DropQueued, "drop-queued", "Drop selected queued operation", "Queue", ["delete"];
 	Review, "review", "Refresh review", "Version control", ["r"];
@@ -526,6 +527,7 @@ impl NixboxApp {
 				!other_input && normal && self.page == Page::Options
 			}
 			CancelBuild | UpdateSystem => self.page == Page::Build,
+			SyncSystem => matches!(self.page, Page::Build | Page::Queue),
 			ApplyQueue | DropQueued => self.page == Page::Queue,
 			Review | EditMessage | Push | CreateRemote | InitGit | InitJj | ToggleBookmark
 			| ToggleStatus | PanLeft | PanRight => !other_input && self.page == Page::VersionControl,
@@ -602,6 +604,10 @@ impl NixboxApp {
 						&& self.active_filter().is_some()
 				{
 					self.vim_normal(window, cx);
+				} else if self.page == Page::Flakes
+					&& matches!(self.github, nixbox_nix::github::Gate::SigningIn { .. })
+				{
+					self.cancel_github_sign_in(cx);
 				} else if self.flake_picker_open {
 					self.flake_picker_open = false;
 				} else if self.page == Page::Options {
@@ -627,6 +633,7 @@ impl NixboxApp {
 			ReloadOptions => self.reload_options(cx),
 			CancelBuild => self.cancel_build(cx),
 			UpdateSystem => self.update_system(window, cx),
+			SyncSystem => self.sync_system(window, cx),
 			ApplyQueue => self.apply_queue(cx),
 			DropQueued => self.dequeue(self.keyboard.selected, cx),
 			Review => self.refresh_repository(window, cx),
@@ -777,6 +784,9 @@ impl NixboxApp {
 	fn activate_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		match self.page {
 			Page::Packages => self.install(self.keyboard.selected, window, cx),
+			Page::Flakes if self.github != nixbox_nix::github::Gate::Open => {
+				self.continue_github_sign_in(cx);
+			}
 			Page::Flakes => {
 				if self.flake_picker_open {
 					let path = self.flake_details.as_ref().and_then(|details| {
@@ -1014,46 +1024,27 @@ fn byte_offset(value: &str, index: usize) -> usize {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use gpui_kit::component::Root;
 	use gpui_kit::test::TestWindowExt as _;
 	use gpui_kit::{AnyWindowHandle, TestAppContext, px, size};
-	use nixbox_core::{Engine, Session};
 	use nixbox_nix::{manifest::Manifest, search::SearchHit};
 
 	fn open(
 		cx: &mut TestAppContext,
 		mode: InputMode,
 	) -> (Entity<NixboxApp>, AnyWindowHandle, tokio::runtime::Runtime) {
-		cx.update(gpui_kit::init);
-		cx.update(crate::app::bind_keys);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, rx) = Session::new(Engine::from_parts(
+		let (app, handle, runtime) = crate::app::tests::open(
+			cx,
 			Config {
 				input_mode: mode,
 				..Config::default()
 			},
 			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let mut entity = None;
-		let window = cx
-			.open_window(size(px(1180.), px(760.)), |window, cx| {
-				let app =
-					cx.new(|cx| NixboxApp::new(session, rx, runtime.handle().clone(), window, cx));
-				entity = Some(app.clone());
-				Root::new(app, window, cx)
-			})
-			.into();
+			size(px(1180.), px(760.)),
+		);
+		let window = handle.into();
 		cx.update_window(window, |_, window, cx| window.render_frame(cx))
 			.expect("render");
-		(entity.expect("app"), window, runtime)
+		(app, window, runtime)
 	}
 
 	#[test]

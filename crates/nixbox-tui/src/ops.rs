@@ -1,13 +1,13 @@
 use std::time::Duration;
 
-use anyhow::Result;
 use nixbox_config::Target;
 use nixbox_core::{
 	Enqueued, InstalledFlake, flake_choices,
 	search::{catalog_cache_path, search_packages},
 };
 use nixbox_nix::{
-	flakes::{fetch_flake_details, search_flakes},
+	flakes::{FlakeHit, fetch_flake_details, search_flakes_with_progress},
+	github::{self, AccessError, DEVICE_URL, Gate, access_error},
 	scan::ScanTarget,
 	search::PackageCatalog,
 };
@@ -22,6 +22,23 @@ pub(crate) fn cancel_build(app: &mut App) {
 	}
 }
 
+/// Applies the queue now, such as after a failed rebuild paused it.
+pub(crate) fn apply_queue(app: &mut App) {
+	if app.session.is_building() {
+		app.status = "Wait for the running rebuild before applying the queue.".into();
+		return;
+	}
+	if app.session.queue.is_empty() {
+		return;
+	}
+	app.status = match app.session.drain() {
+		Some(label) => format!("{label}..."),
+		None => "The queued changes could not be written; see the build log.".into(),
+	};
+	app.tab = Tab::Building;
+	app.clamp_installed_selection();
+}
+
 /// Updates every flake input and rebuilds the system onto them.
 pub(crate) fn update_system(app: &mut App) {
 	match app.session.start_update() {
@@ -30,10 +47,27 @@ pub(crate) fn update_system(app: &mut App) {
 	}
 }
 
+/// Rebuilds every target whose quick-installed changes are not active yet.
+pub(crate) fn sync_system(app: &mut App) {
+	if !app.session.needs_sync() {
+		app.status = "The system already matches the configuration.".into();
+		return;
+	}
+	match app.session.sync() {
+		Some(label) => app.status = format!("{label}..."),
+		None => app.status = "Wait for the running rebuild before syncing.".into(),
+	}
+}
+
 /// Hands `op` to the session and reports what became of it: started, queued
 /// behind the running rebuild, or already waiting.
 fn enqueue(app: &mut App, op: QueuedOp, queued: String, duplicate: String) {
-	match app.session.enqueue(op) {
+	let outcome = app.session.enqueue(op);
+	report_enqueue(app, outcome, queued, duplicate);
+}
+
+fn report_enqueue(app: &mut App, outcome: Enqueued, queued: String, duplicate: String) {
+	match outcome {
 		Enqueued::Duplicate => app.status = duplicate,
 		Enqueued::Queued => {
 			app.status = queued;
@@ -51,7 +85,7 @@ fn enqueue(app: &mut App, op: QueuedOp, queued: String, duplicate: String) {
 	app.clamp_installed_selection();
 }
 
-pub(crate) async fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	if app.package_catalog.as_ref().is_some_and(|catalog| {
 		!catalog
 			.is_current_for(&app.session.engine.config.home_manager_dir())
@@ -60,43 +94,108 @@ pub(crate) async fn install_selected(app: &mut App, tx: &mpsc::Sender<AppEvent>)
 		app.package_catalog = None;
 		prepare_package_catalog(app, tx.clone());
 		app.status = "The nixpkgs lock changed; refreshing the package catalog first.".into();
-		return Ok(());
+		return;
 	}
 
 	let Some(hit) = app.results.get(app.selected).cloned() else {
 		app.status = "No selection.".into();
-		return Ok(());
+		return;
 	};
 
 	let scope = app.session.engine.config.target;
 	let attr = hit.attr.clone();
-	if app.manifest_for(scope).packages.contains(&attr) {
+	if app.session.engine.is_tracked(&attr, scope)
+		|| app.session.queue.iter().any(|op| matches!(op, QueuedOp::Install { hit, scope: queued } if hit.attr == attr && *queued == scope))
+	{
 		app.status = format!("{attr} already tracked or queued.");
-		return Ok(());
+		return;
 	}
-	enqueue(
-		app,
-		QueuedOp::Install { hit, scope },
-		format!("Queued install: {attr}."),
-		format!("{attr} already tracked or queued."),
-	);
-	Ok(())
+	if app.install_checking {
+		return;
+	}
+	let op = QueuedOp::Install { hit, scope };
+	let config = app.session.engine.config.clone();
+	if config.flake_file().is_file() {
+		app.install_checking = true;
+		app.status = format!("Checking {attr}...");
+		let tx = tx.clone();
+		tokio::spawn(async move {
+			let reports = nixbox_core::preflight::package_reports(&config, scope, &[attr])
+				.await
+				.unwrap_or_default();
+			let _ = tx
+				.send(AppEvent::InstallChecked {
+					identity: config.identity(),
+					op: Box::new(op),
+					reports,
+				})
+				.await;
+		});
+	} else {
+		install_checked(app, op, &[]);
+	}
 }
 
-pub(crate) async fn install_selected_flake(
+pub(crate) fn install_checked(
 	app: &mut App,
-	_tx: &mpsc::Sender<AppEvent>,
-) -> Result<()> {
+	op: QueuedOp,
+	reports: &[nixbox_nix::preflight::PackageReport],
+) {
+	let QueuedOp::Install { hit, scope } = &op else {
+		return;
+	};
+	let attr = hit.attr.clone();
+	let mut messages: Vec<_> = app.session.history_warning(&op).into_iter().collect();
+	let mut fixes = Vec::new();
+	for warning in nixbox_core::preflight::warnings_from(&app.session.engine, *scope, reports) {
+		messages.push(warning.message);
+		nixbox_core::preflight::merge_fixes(&mut fixes, warning.fixes);
+	}
+
+	if messages.is_empty() {
+		enqueue(
+			app,
+			op,
+			format!("Queued install: {attr}."),
+			format!("{attr} already tracked or queued."),
+		);
+	} else {
+		app.install_warning = Some((op, messages.join("\n"), fixes));
+	}
+}
+
+pub(crate) fn confirm_install_warning(app: &mut App, apply_fix: bool) {
+	let Some((op, _, fixes)) = app.install_warning.take() else {
+		return;
+	};
+	let mut ops = Vec::new();
+	if apply_fix && !fixes.is_empty() {
+		ops.push(QueuedOp::SetOptions {
+			scope: op.scope(),
+			changes: fixes,
+		});
+	}
+	ops.push(op);
+	let outcome = app.session.enqueue_all(ops);
+	report_enqueue(
+		app,
+		outcome,
+		"Queued install.".into(),
+		"Already queued.".into(),
+	);
+}
+
+pub(crate) fn install_selected_flake(app: &mut App) {
 	let Some(details) = app.flake_details.clone() else {
 		app.status = "Wait for flake details before installing.".into();
-		return Ok(());
+		return;
 	};
 	let scope = app.session.engine.config.target;
 	let choices = flake_choices(&details, scope);
 	if choices.len() > 1 {
 		app.flake_picker = Some(0);
 		app.status = format!("Choose an output from {}.", details.repo);
-		return Ok(());
+		return;
 	}
 	let Some(choice) = choices.first() else {
 		app.status = format!(
@@ -104,7 +203,7 @@ pub(crate) async fn install_selected_flake(
 			details.repo,
 			scope.label()
 		);
-		return Ok(());
+		return;
 	};
 	enqueue(
 		app,
@@ -112,7 +211,6 @@ pub(crate) async fn install_selected_flake(
 		format!("Queued {}#{}.", details.repo, choice.path),
 		format!("{}#{} is already queued.", details.repo, choice.path),
 	);
-	Ok(())
 }
 
 pub(crate) fn confirm_flake_choice(app: &mut App) {
@@ -134,23 +232,23 @@ pub(crate) fn confirm_flake_choice(app: &mut App) {
 	);
 }
 
-pub(crate) async fn uninstall_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn uninstall_selected(app: &mut App) {
 	let Some(cursor) = app.installed_cursor() else {
 		app.status = "No selection.".into();
-		return Ok(());
+		return;
 	};
 	let pkg = match cursor {
 		InstalledCursor::Managed(p) => p,
 		InstalledCursor::Flake(flake) => {
 			uninstall_flake(app, flake);
-			return Ok(());
+			return;
 		}
 		InstalledCursor::External(ep) => {
 			app.status = format!(
 				"{} is external (in {}) — press m to migrate first.",
 				ep.name, ep.source_attr,
 			);
-			return Ok(());
+			return;
 		}
 	};
 
@@ -165,7 +263,6 @@ pub(crate) async fn uninstall_selected(app: &mut App, _tx: &mpsc::Sender<AppEven
 		format!("Queued remove: {} [{}].", name, scope.tag()),
 		format!("{name} already queued for removal."),
 	);
-	Ok(())
 }
 
 /// Queues removal of one flake output. The engine takes it out of whichever
@@ -193,16 +290,16 @@ fn uninstall_flake(app: &mut App, flake: InstalledFlake) {
 	);
 }
 
-pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn migrate_selected(app: &mut App) {
 	let Some(cursor) = app.installed_cursor() else {
 		app.status = "No selection.".into();
-		return Ok(());
+		return;
 	};
 	let ep = match cursor {
 		InstalledCursor::External(ep) => ep,
 		InstalledCursor::Managed(p) => {
 			app.status = format!("{} is already managed — press d to uninstall.", p.name);
-			return Ok(());
+			return;
 		}
 		InstalledCursor::Flake(flake) => {
 			let name = flake.name();
@@ -210,7 +307,7 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 				app.status = format!(
 					"{name} cannot be migrated automatically. It needs a dedicated package line and a GitHub input."
 				);
-				return Ok(());
+				return;
 			}
 			if let nixbox_nix::manifest::FlakeOutput::Package(package) = flake.output {
 				enqueue(
@@ -224,7 +321,7 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 					format!("{name} already queued for migration."),
 				);
 			}
-			return Ok(());
+			return;
 		}
 	};
 	if !ep.migratable {
@@ -232,7 +329,7 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 			"{} is on a same-line list in {}; remove it manually.",
 			ep.name, ep.source_attr,
 		);
-		return Ok(());
+		return;
 	}
 	let scope = match ep.scope {
 		ScanTarget::HomeManager => Target::HomeManager,
@@ -248,7 +345,6 @@ pub(crate) async fn migrate_selected(app: &mut App, _tx: &mpsc::Sender<AppEvent>
 		format!("Queued migrate: {} [{}].", name, scope.tag()),
 		format!("{name} already queued for migration."),
 	);
-	Ok(())
 }
 
 /// Moves the selected hand-declared package into the other target's managed
@@ -291,11 +387,11 @@ pub(crate) fn migrate_selected_across(app: &mut App) {
 	);
 }
 
-pub(crate) async fn migrate_all(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> Result<()> {
+pub(crate) fn migrate_all(app: &mut App) {
 	let ops = app.session.migrate_all_ops();
 	if ops.is_empty() {
 		app.status = "No external packages or flake outputs left to migrate.".into();
-		return Ok(());
+		return;
 	}
 	let count = |target: Target| {
 		ops.iter()
@@ -319,7 +415,6 @@ pub(crate) async fn migrate_all(app: &mut App, _tx: &mpsc::Sender<AppEvent>) -> 
 	};
 	app.status = summary;
 	app.clamp_installed_selection();
-	Ok(())
 }
 
 pub(crate) fn prepare_package_catalog(app: &mut App, tx: mpsc::Sender<AppEvent>) {
@@ -426,6 +521,16 @@ pub(crate) fn schedule_flake_search(app: &mut App, tx: mpsc::Sender<AppEvent>) {
 		return;
 	}
 
+	// The query runs once GitHub is reachable.
+	if app.github != Gate::Open {
+		app.flake_search_epoch += 1;
+		app.flake_detail_epoch += 1;
+		app.flake_searching = false;
+		app.flake_detail_loading = false;
+		app.flake_query = query;
+		return;
+	}
+
 	app.flake_searching = true;
 	app.flake_detail_loading = false;
 	app.flake_search_epoch += 1;
@@ -433,20 +538,132 @@ pub(crate) fn schedule_flake_search(app: &mut App, tx: mpsc::Sender<AppEvent>) {
 	app.flake_query = query.clone();
 	app.flake_search_task = Some(tokio::spawn(async move {
 		sleep(Duration::from_millis(250)).await;
-		match search_flakes(&query).await {
+		let progress_tx = tx.clone();
+		// Progress is best effort; the final result is always delivered.
+		let progress = move |hits| {
+			let _ = progress_tx.try_send(AppEvent::FlakeSearchProgress { epoch, hits });
+		};
+		match search_flakes_with_progress(&query, progress).await {
 			Ok(hits) => {
 				let _ = tx.send(AppEvent::FlakeSearchDone { epoch, hits }).await;
 			}
 			Err(error) => {
-				let _ = tx
-					.send(AppEvent::FlakeSearchFailed {
+				let event = match access_error(&error) {
+					Some(problem) => AppEvent::GithubAccess(Some(problem)),
+					None => AppEvent::FlakeSearchFailed {
 						epoch,
 						error: error.to_string(),
-					})
-					.await;
+					},
+				};
+				let _ = tx.send(event).await;
 			}
 		}
 	}));
+}
+
+pub(crate) fn check_github_access(tx: mpsc::Sender<AppEvent>) {
+	tokio::spawn(async move {
+		let _ = tx
+			.send(AppEvent::GithubAccess(github::access().await))
+			.await;
+	});
+}
+
+/// Puts the browser behind a sign-in prompt, or lets it through again. A
+/// sign-in under way is left to finish.
+pub(crate) fn on_github_access(
+	app: &mut App,
+	problem: Option<AccessError>,
+	tx: mpsc::Sender<AppEvent>,
+) {
+	if matches!(app.github, Gate::SigningIn { .. }) {
+		return;
+	}
+	let Some(problem) = problem else {
+		if app.github != Gate::Open {
+			app.github = Gate::Open;
+			app.status = "GitHub is ready.".into();
+			schedule_flake_search(app, tx);
+		}
+		return;
+	};
+	app.status = match problem {
+		AccessError::Missing => github::INSTALL_HINT.into(),
+		AccessError::SignedOut => "Press Enter to sign in to GitHub.".into(),
+	};
+	// A failed sign-in keeps its reason through a recheck.
+	if !(problem == AccessError::SignedOut && matches!(app.github, Gate::SignedOut { .. })) {
+		app.github = problem.into();
+	}
+	if let Some(task) = app.flake_search_task.take() {
+		task.abort();
+	}
+	if let Some(task) = app.flake_detail_task.take() {
+		task.abort();
+	}
+	app.flake_search_epoch += 1;
+	app.flake_detail_epoch += 1;
+	app.flake_searching = false;
+	app.flake_detail_loading = false;
+	app.flake_results.clear();
+	app.flake_details = None;
+	app.flake_picker = None;
+	app.flake_selected = 0;
+}
+
+/// Enter on a blocked flake browser: starts the sign-in, reopens the browser
+/// page for one under way, or looks again for `gh`.
+pub(crate) fn continue_github_sign_in(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
+	match app.github {
+		Gate::Open => {}
+		Gate::Missing => check_github_access(tx.clone()),
+		Gate::SigningIn { ref code } => {
+			if code.is_some() {
+				github::open_url(DEVICE_URL);
+			}
+		}
+		Gate::SignedOut { .. } => {
+			app.github = Gate::SigningIn { code: None };
+			app.status = "Starting GitHub sign-in...".into();
+			let tx = tx.clone();
+			app.github_task = Some(tokio::spawn(async move {
+				let code_tx = tx.clone();
+				let result = github::login(move |code| {
+					let _ = code_tx.try_send(AppEvent::GithubCode(code));
+				})
+				.await
+				.map_err(|error| error.to_string());
+				let _ = tx.send(AppEvent::GithubSignedIn(result)).await;
+			}));
+		}
+	}
+}
+
+pub(crate) fn cancel_github_sign_in(app: &mut App) {
+	if let Some(task) = app.github_task.take() {
+		task.abort();
+	}
+	app.github = Gate::SignedOut { error: None };
+	app.status = "GitHub sign-in cancelled.".into();
+}
+
+/// Shows a new ranking of search results. The selection follows its
+/// repository as the list re-sorts, so details already shown or loading stay
+/// valid; only a selection that left the list loads new details.
+pub(crate) fn show_flake_hits(app: &mut App, hits: Vec<FlakeHit>, tx: mpsc::Sender<AppEvent>) {
+	let selected = app
+		.flake_results
+		.get(app.flake_selected)
+		.map(|hit| hit.repo.clone());
+	app.flake_results = hits;
+	match selected.and_then(|repo| app.flake_results.iter().position(|hit| hit.repo == repo)) {
+		Some(index) => app.flake_selected = index,
+		None => {
+			app.flake_selected = 0;
+			app.flake_details = None;
+			schedule_flake_details(app, tx);
+		}
+	}
 }
 
 pub(crate) fn schedule_flake_details(app: &mut App, tx: mpsc::Sender<AppEvent>) {
@@ -476,12 +693,14 @@ pub(crate) fn schedule_flake_details(app: &mut App, tx: mpsc::Sender<AppEvent>) 
 					.await;
 			}
 			Err(error) => {
-				let _ = tx
-					.send(AppEvent::FlakeDetailsFailed {
+				let event = match access_error(&error) {
+					Some(problem) => AppEvent::GithubAccess(Some(problem)),
+					None => AppEvent::FlakeDetailsFailed {
 						epoch,
 						error: error.to_string(),
-					})
-					.await;
+					},
+				};
+				let _ = tx.send(event).await;
 			}
 		}
 	}));
@@ -490,34 +709,29 @@ pub(crate) fn schedule_flake_details(app: &mut App, tx: mpsc::Sender<AppEvent>) 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::app::App;
+	use crate::app::tests::{hit, test_app};
 	use crate::vim::VimInput;
-	use nixbox_config::Config;
 	use nixbox_core::Op;
-	use nixbox_nix::{
-		flakes::{FlakeDetails, FlakePackage},
-		manifest::Manifest,
-		search::SearchHit,
-	};
+	use nixbox_nix::flakes::{FlakeDetails, FlakePackage};
 	use tokio::sync::{mpsc, oneshot};
 	use tokio::time::timeout;
 
-	fn hit(name: &str) -> SearchHit {
-		SearchHit {
-			attr: name.into(),
-			pname: name.into(),
-			version: "1.0".into(),
-			description: String::new(),
+	#[tokio::test]
+	async fn a_signed_out_browser_holds_the_query_until_github_is_ready() {
+		let mut app = test_app();
+		app.tab = Tab::Flakes;
+		let (tx, _rx) = mpsc::channel(8);
+		on_github_access(&mut app, Some(AccessError::SignedOut), tx.clone());
+		app.flake_input = VimInput::new("stylix".into());
+		schedule_flake_search(&mut app, tx.clone());
+		assert!(!app.flake_searching);
+		assert!(app.flake_search_task.is_none());
+		on_github_access(&mut app, None, tx);
+		assert_eq!(app.github, Gate::Open);
+		assert!(app.flake_searching);
+		if let Some(task) = app.flake_search_task.take() {
+			task.abort();
 		}
-	}
-
-	fn test_app() -> App {
-		App::new(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		)
 	}
 
 	#[tokio::test]
@@ -589,22 +803,25 @@ mod tests {
 
 	#[tokio::test]
 	async fn installing_during_a_rebuild_queues_behind_it() {
-		let (tx, _rx) = mpsc::channel(1);
+		let (tx, mut rx) = mpsc::channel(1);
 		let mut app = test_app();
 		let _cancel = app.session.fake_build(Target::HomeManager, "build");
 		app.results = vec![hit("ripgrep")];
 
-		install_selected(&mut app, &tx).await.unwrap();
-		install_selected(&mut app, &tx).await.unwrap();
+		install_selected(&mut app, &tx);
+		if app.install_checking {
+			let event = rx.recv().await.expect("metadata check completes");
+			crate::handlers::handle_app_event(&mut app, &tx, event);
+		}
+		install_selected(&mut app, &tx);
 
 		assert_eq!(app.session.queue.len(), 1);
 		assert_eq!(app.tab, Tab::Queue);
 		assert_eq!(app.status, "ripgrep already tracked or queued.");
 	}
 
-	#[tokio::test]
-	async fn flake_picker_queues_only_the_confirmed_output() {
-		let (tx, _rx) = mpsc::channel(1);
+	#[test]
+	fn flake_picker_queues_only_the_confirmed_output() {
 		let mut app = test_app();
 		let _cancel = app.session.fake_build(Target::NixosSystem, "build");
 		app.flake_details = Some(FlakeDetails {
@@ -632,7 +849,7 @@ mod tests {
 			home_manager_module: None,
 		});
 
-		install_selected_flake(&mut app, &tx).await.unwrap();
+		install_selected_flake(&mut app);
 		assert_eq!(app.flake_picker, Some(0));
 		assert!(app.session.queue.is_empty());
 		app.flake_picker = Some(1);

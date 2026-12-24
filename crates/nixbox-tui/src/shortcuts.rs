@@ -111,8 +111,11 @@ const GROUPS: &[Group] = &[
 		&[
 			("c", "Cancel build", Modes::Both),
 			("u", "Update flake inputs and rebuild", Modes::Both),
+			("s", "Sync system after quick installs", Modes::Both),
+			("1 - 9", "Apply a recovery action", Modes::Both),
 		],
 	),
+	("Queue", &[("a", "Apply the queue now", Modes::Both)]),
 	(
 		"Version control",
 		&[

@@ -15,6 +15,11 @@ pub(crate) fn restore(app: &mut App) {
 	if let Some(err) = &app.session.last_error {
 		app.status = format!("Previous run failed: {err}");
 	}
+	show_restored(app, restored);
+}
+
+/// Opens the tab that shows what was picked back up, and says so.
+pub(crate) fn show_restored(app: &mut App, restored: Restored) {
 	match restored {
 		Restored::Nothing => {}
 		Restored::Rebuild(label) => {
@@ -34,18 +39,9 @@ pub(crate) fn restore(app: &mut App) {
 #[cfg(test)]
 mod tests {
 	use crate::app::QueuedOp;
+	use crate::app::tests::hit;
 	use nixbox_config::Target;
 	use nixbox_core::{InProgress, PersistedState};
-	use nixbox_nix::search::SearchHit;
-
-	fn hit(attr: &str) -> SearchHit {
-		SearchHit {
-			attr: attr.into(),
-			pname: attr.into(),
-			version: "0".into(),
-			description: String::new(),
-		}
-	}
 
 	#[test]
 	fn queue_with_mixed_op_kinds_round_trips_through_json() {
@@ -83,6 +79,7 @@ mod tests {
 				activation: nixbox_core::Activation::Packages,
 			}),
 			last_error: Some("install foo [hm]: nonzero exit".into()),
+			..PersistedState::default()
 		};
 
 		let json = serde_json::to_string(&state).expect("serialize");
@@ -118,11 +115,5 @@ mod tests {
 			restored.last_error.as_deref(),
 			Some("install foo [hm]: nonzero exit"),
 		);
-	}
-
-	#[test]
-	fn default_state_is_empty() {
-		let state = PersistedState::default();
-		assert!(state.is_empty());
 	}
 }

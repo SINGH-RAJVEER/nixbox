@@ -16,14 +16,18 @@ use gpui_kit::{
 	App, AppContext as _, Context, Entity, PathPromptOptions, SharedString, Subscription, Task,
 	UniformListScrollHandle, Window, actions,
 };
-use nixbox_config::{TabLabels, Target, config_dir_from_env};
+use nixbox_config::{IndentStyle, NixFormat, TabLabels, Target, config_dir_from_env};
 use nixbox_core::progress::{StepKind, StepState};
 use nixbox_core::search::{catalog_cache_path, search_packages};
 use nixbox_core::{
 	BuildEnded, Engine, Enqueued, InstalledFlake, Op, Restored, Session, flake_choices,
 };
 use nixbox_nix::build::BuildEvent;
-use nixbox_nix::flakes::{FlakeDetails, FlakeHit, fetch_flake_details, search_flakes};
+use nixbox_nix::flakes::{
+	FlakeDetails, FlakeHit, FlakeOverview, fetch_flake_details_with_overview,
+	search_flakes_with_progress,
+};
+use nixbox_nix::github::{self, AccessError, DEVICE_URL, Gate, access_error};
 use nixbox_nix::options::OptionSet;
 use nixbox_nix::scan::ExternalPackage;
 use nixbox_nix::search::{MAX_SEARCH_RESULTS, PackageCatalog, SearchHit};
@@ -45,6 +49,16 @@ fn expand_home(path: &str) -> PathBuf {
 			.map(|home| home.join(rest.trim_start_matches('/')))
 			.unwrap_or_else(|| PathBuf::from(path)),
 		_ => PathBuf::from(path),
+	}
+}
+
+/// Ends a runtime job along with the gpui task awaiting it; dropping that
+/// task alone would leave the job running.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+	fn drop(&mut self) {
+		self.0.abort();
 	}
 }
 
@@ -88,6 +102,7 @@ pub struct NixboxApp {
 	pub keyboard_previous_page: Page,
 	/// Whether Settings shows its keyboard shortcuts subpage.
 	pub shortcuts_open: bool,
+	pub(crate) migration: crate::migration::MigrationView,
 	pub repository: crate::repository::RepositoryControls,
 	pub session: Session,
 	pub page: Page,
@@ -106,11 +121,21 @@ pub struct NixboxApp {
 	pub flake_input: Entity<InputState>,
 	pub flake_results: Vec<FlakeHit>,
 	pub flake_selected: Option<usize>,
+	/// GitHub's part of the selected flake, shown while Nix evaluates it.
+	pub flake_overview: Option<FlakeOverview>,
 	pub flake_details: Option<FlakeDetails>,
+	pub flake_error: Option<String>,
 	pub flake_picker_open: bool,
 	pub flake_searching: bool,
 	pub flake_detail_loading: bool,
+	/// Whether the flake browser can reach GitHub.
+	pub github: Gate,
+	/// The access check or sign-in under way. Dropping it ends `gh`.
+	github_task: Option<Task<()>>,
 	flake_epoch: u64,
+	/// Identifies the current search, apart from `flake_epoch`, so selecting
+	/// a result while slower flakes evaluate does not drop later rankings.
+	flake_search_epoch: u64,
 	flake_task: Option<Task<()>>,
 	flake_detail_task: Option<Task<()>>,
 
@@ -308,16 +333,22 @@ impl NixboxApp {
 				Ok(choices) => (choices, None),
 				Err(error) => (Vec::new(), Some(error.to_string())),
 			};
+		let status = session
+			.engine
+			.upgrade_error
+			.clone()
+			.unwrap_or_else(|| format!("{managed} managed, {external} external."));
 		let mut app = Self {
 			configuration_choices,
 			configuration_diagnostic,
 			keyboard,
 			keyboard_previous_page: Page::Packages,
 			shortcuts_open: false,
+			migration: Default::default(),
 			repository,
 			session,
 			page: Page::Packages,
-			status: format!("{managed} managed, {external} external.").into(),
+			status: status.into(),
 			runtime,
 			search_input,
 			results: Vec::new(),
@@ -330,11 +361,16 @@ impl NixboxApp {
 			flake_input,
 			flake_results: Vec::new(),
 			flake_selected: None,
+			flake_overview: None,
 			flake_details: None,
+			flake_error: None,
 			flake_picker_open: false,
 			flake_searching: false,
 			flake_detail_loading: false,
+			github: Gate::Open,
+			github_task: None,
 			flake_epoch: 0,
+			flake_search_epoch: 0,
 			flake_task: None,
 			flake_detail_task: None,
 			installed_input,
@@ -365,6 +401,11 @@ impl NixboxApp {
 		if let Some(error) = &self.session.last_error {
 			self.status = format!("Previous run failed: {error}").into();
 		}
+		self.show_restored(restored);
+	}
+
+	/// Opens the page that shows what was picked back up, and says so.
+	fn show_restored(&mut self, restored: Restored) {
 		match restored {
 			Restored::Nothing => {}
 			Restored::Rebuild(label) => {
@@ -393,9 +434,12 @@ impl NixboxApp {
 	}
 
 	pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+		// Quick installs made in another front-end decide whether Sync shows.
+		self.session.refresh_quick();
 		if page == Page::Settings && self.page != Page::Settings {
 			self.keyboard_previous_page = self.page;
 		}
+		self.migration = Default::default();
 		self.page = page;
 		self.keyboard
 			.reset_mode(self.session.engine.config.input_mode);
@@ -422,6 +466,9 @@ impl NixboxApp {
 		if page == Page::Build {
 			self.scroll_log_to_end();
 		}
+		if page == Page::Flakes {
+			self.check_github_access(cx);
+		}
 		if page == Page::Nixos && !self.nixos.initialized {
 			self.reload_nixos(cx);
 		}
@@ -439,7 +486,7 @@ impl NixboxApp {
 		self.set_page(page, window, cx);
 	}
 
-	fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
+	pub(crate) fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
 		self.status = status.into();
 		cx.notify();
 	}
@@ -571,31 +618,148 @@ impl NixboxApp {
 			self.set_status(format!("{} is already tracked.", hit.attr), cx);
 			return;
 		}
+		let op = Op::Install { hit, scope };
+		let config = self.session.engine.config.clone();
+		let history = self.session.history_warning(&op);
+		if !config.flake_file().is_file() {
+			self.show_install_check(op, history.into_iter().collect(), Vec::new(), window, cx);
+			return;
+		}
+		let Op::Install { hit, .. } = &op else { return };
+		let attrs = vec![hit.attr.clone()];
+		let identity = config.identity();
 		let attr = hit.attr.clone();
-		self.enqueue(
-			Op::Install { hit, scope },
-			format!("{attr} is already queued."),
-			window,
-			cx,
-		);
+		self.set_status(format!("Checking {attr}..."), cx);
+		let check = self.runtime.spawn(async move {
+			nixbox_core::preflight::package_reports(&config, scope, &attrs).await
+		});
+		cx.spawn_in(window, async move |this, cx| {
+			let reports = check.await.ok().and_then(Result::ok);
+			let _ = this.update_in(cx, |this, window, cx| {
+				if this.session.engine.config.identity() != identity {
+					this.set_status(
+						format!("Install of {attr} cancelled: the configuration changed."),
+						cx,
+					);
+					return;
+				}
+				let mut messages: Vec<_> = history.into_iter().collect();
+				let mut fixes = Vec::new();
+				if let Some(reports) = reports {
+					for warning in
+						nixbox_core::preflight::warnings_from(&this.session.engine, scope, &reports)
+					{
+						messages.push(warning.message);
+						nixbox_core::preflight::merge_fixes(&mut fixes, warning.fixes);
+					}
+				}
+				this.show_install_check(op, messages, fixes, window, cx);
+			});
+		})
+		.detach();
+	}
+
+	fn show_install_check(
+		&mut self,
+		op: Op,
+		messages: Vec<String>,
+		fixes: Vec<nixbox_core::options::OptionChange>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let duplicate = format!("{} is already queued.", op.label());
+		if messages.is_empty() {
+			self.enqueue(op, duplicate, window, cx);
+			return;
+		}
+		use gpui_kit::component::button::Button;
+		use gpui_kit::component::{WindowExt as _, v_flex};
+		use gpui_kit::{ParentElement as _, Styled as _, div};
+
+		let app = cx.entity().downgrade();
+		let identity = self.session.engine.config.identity();
+		window.open_dialog(cx, move |dialog, _, _| {
+			let action = |apply_fix: bool, label: &'static str| {
+				let app = app.clone();
+				let op = op.clone();
+				let identity = identity.clone();
+				let fixes = fixes.clone();
+				let duplicate = duplicate.clone();
+				Button::new(label)
+					.label(label)
+					.on_click(move |_, window, cx| {
+						window.close_dialog(cx);
+						if let Some(app) = app.upgrade() {
+							app.update(cx, |this, cx| {
+								if this.session.engine.config.identity() != identity {
+									this.set_status(
+										format!(
+											"Cancelled {}: the configuration changed.",
+											op.label()
+										),
+										cx,
+									);
+									return;
+								}
+								if this.repository_blocks_mutation(cx) {
+									return;
+								}
+								let ops = if apply_fix {
+									vec![
+										Op::SetOptions {
+											scope: op.scope(),
+											changes: fixes.clone(),
+										},
+										op.clone(),
+									]
+								} else {
+									vec![op.clone()]
+								};
+								let outcome = this.session.enqueue_all(ops);
+								this.report_enqueued(outcome, duplicate.clone(), window, cx);
+							});
+						}
+					})
+			};
+			let mut body = v_flex()
+				.gap_2()
+				.children(messages.iter().cloned().map(|message| div().child(message)));
+			if !fixes.is_empty() {
+				body = body
+					.children(fixes.iter().map(|fix| div().child(fix.label())))
+					.child(action(true, "Apply the setting and install"));
+			}
+			dialog
+				.title("Before installing")
+				.child(body.child(action(false, "Install anyway")))
+		});
 	}
 
 	// ── flakes ──────────────────────────────────────────────────────────
 
 	fn schedule_flake_search(&mut self, cx: &mut Context<Self>) {
 		self.flake_epoch = self.flake_epoch.wrapping_add(1);
-		let epoch = self.flake_epoch;
+		self.flake_search_epoch = self.flake_search_epoch.wrapping_add(1);
+		let epoch = self.flake_search_epoch;
 		self.flake_detail_task = None;
 		self.flake_detail_loading = false;
 		self.flake_picker_open = false;
+		// The new results may hold the same flake, which then loads again.
+		self.flake_error = None;
 		let query = self.flake_input.read(cx).value().trim().to_string();
 		if query.is_empty() {
 			self.flake_task = None;
 			self.flake_searching = false;
 			self.flake_results.clear();
 			self.flake_selected = None;
-			self.flake_details = None;
+			self.clear_flake_details();
 			self.set_status("Search GitHub for flakes by content or project name.", cx);
+			return;
+		}
+		// The query runs once GitHub is reachable.
+		if self.github != Gate::Open {
+			self.flake_searching = false;
+			cx.notify();
 			return;
 		}
 		self.flake_searching = true;
@@ -606,27 +770,51 @@ impl NixboxApp {
 				.timer(Duration::from_millis(250))
 				.await;
 			let label = query.clone();
-			let job = runtime.spawn(async move { search_flakes(&query).await });
+			let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+			let job = runtime.spawn(async move {
+				search_flakes_with_progress(&query, move |hits| {
+					let _ = progress_tx.send(hits);
+				})
+				.await
+			});
+			// A newer query drops this task, which must stop the search too.
+			let _abort = AbortOnDrop(job.abort_handle());
+			// Each ranking shows as it arrives. The channel closes when the
+			// search ends and drops its sender.
+			while let Some(hits) = progress_rx.recv().await {
+				let _ = this.update(cx, |this, cx| {
+					if epoch != this.flake_search_epoch {
+						return;
+					}
+					this.status = format!(
+						"{} GitHub flake matches for `{label}` so far, still evaluating.",
+						hits.len()
+					)
+					.into();
+					this.show_flake_hits(hits, cx);
+					cx.notify();
+				});
+			}
 			let result = match job.await {
-				Ok(result) => result.map_err(|error| error.to_string()),
-				Err(error) => Err(error.to_string()),
+				Ok(result) => result.map_err(|error| (access_error(&error), error.to_string())),
+				Err(error) => Err((None, error.to_string())),
 			};
 			let _ = this.update(cx, |this, cx| {
-				if epoch != this.flake_epoch {
+				if epoch != this.flake_search_epoch {
 					return;
 				}
 				this.flake_searching = false;
-				this.flake_details = None;
 				match result {
 					Ok(hits) => {
 						this.status =
 							format!("{} GitHub flake matches for `{label}`.", hits.len()).into();
-						this.flake_results = hits;
-						this.select_flake(0, cx);
+						this.show_flake_hits(hits, cx);
 					}
-					Err(error) => {
+					Err((Some(problem), _)) => this.on_github_access(Some(problem), cx),
+					Err((None, error)) => {
 						this.flake_results.clear();
 						this.flake_selected = None;
+						this.clear_flake_details();
 						this.status = format!("Flake search failed: {error}").into();
 					}
 				}
@@ -635,27 +823,190 @@ impl NixboxApp {
 		}));
 	}
 
+	fn clear_flake_details(&mut self) {
+		self.flake_detail_task = None;
+		self.flake_detail_loading = false;
+		self.flake_overview = None;
+		self.flake_details = None;
+		self.flake_error = None;
+	}
+
+	// ── GitHub sign-in ──────────────────────────────────────────────────
+
+	/// Looks for a token again; signing in may have happened elsewhere.
+	pub fn check_github_access(&mut self, cx: &mut Context<Self>) {
+		// Tests set the state themselves rather than depend on the host's `gh`.
+		if cfg!(test) || matches!(self.github, Gate::SigningIn { .. }) {
+			return;
+		}
+		let job = self.runtime.spawn(github::access());
+		self.github_task = Some(cx.spawn(async move |this, cx| {
+			if let Ok(problem) = job.await {
+				let _ = this.update(cx, |this, cx| this.on_github_access(problem, cx));
+			}
+		}));
+	}
+
+	/// Puts the flake browser behind a sign-in prompt, or lets it through.
+	fn on_github_access(&mut self, problem: Option<AccessError>, cx: &mut Context<Self>) {
+		if matches!(self.github, Gate::SigningIn { .. }) {
+			return;
+		}
+		let Some(problem) = problem else {
+			if self.github != Gate::Open {
+				self.github = Gate::Open;
+				self.set_status("GitHub is ready.", cx);
+				self.schedule_flake_search(cx);
+			}
+			return;
+		};
+		// A failed sign-in keeps its reason through a recheck.
+		if !(problem == AccessError::SignedOut && matches!(self.github, Gate::SignedOut { .. })) {
+			self.github = problem.into();
+		}
+		self.flake_epoch = self.flake_epoch.wrapping_add(1);
+		self.flake_search_epoch = self.flake_search_epoch.wrapping_add(1);
+		self.flake_task = None;
+		self.flake_searching = false;
+		self.clear_flake_details();
+		self.flake_picker_open = false;
+		self.flake_results.clear();
+		self.flake_selected = None;
+		cx.notify();
+	}
+
+	/// The blocked browser's main action: sign in, reopen the browser page
+	/// for a sign-in under way, or look again for `gh`.
+	pub fn continue_github_sign_in(&mut self, cx: &mut Context<Self>) {
+		match self.github {
+			Gate::Open => {}
+			Gate::Missing => self.check_github_access(cx),
+			Gate::SigningIn { ref code } => {
+				if code.is_some() {
+					cx.open_url(DEVICE_URL);
+				}
+			}
+			Gate::SignedOut { .. } => self.sign_in_to_github(cx),
+		}
+	}
+
+	fn sign_in_to_github(&mut self, cx: &mut Context<Self>) {
+		self.github = Gate::SigningIn { code: None };
+		let (code_tx, mut code_rx) = tokio::sync::mpsc::unbounded_channel();
+		let job = self.runtime.spawn(github::login(move |code| {
+			let _ = code_tx.send(code);
+		}));
+		let abort = AbortOnDrop(job.abort_handle());
+		self.github_task = Some(cx.spawn(async move |this, cx| {
+			let _abort = abort;
+			while let Some(code) = code_rx.recv().await {
+				let _ = this.update(cx, |this, cx| {
+					this.github = Gate::SigningIn { code: Some(code) };
+					cx.open_url(DEVICE_URL);
+					cx.notify();
+				});
+			}
+			let result = match job.await {
+				Ok(result) => result.map_err(|error| error.to_string()),
+				Err(error) => Err(error.to_string()),
+			};
+			let _ = this.update(cx, |this, cx| match result {
+				Ok(()) => {
+					this.github = Gate::Open;
+					this.set_status("Signed in to GitHub.", cx);
+					this.schedule_flake_search(cx);
+				}
+				Err(error) => {
+					this.github = Gate::SignedOut { error: Some(error) };
+					cx.notify();
+				}
+			});
+		}));
+		cx.notify();
+	}
+
+	pub fn cancel_github_sign_in(&mut self, cx: &mut Context<Self>) {
+		self.github_task = None;
+		self.github = Gate::SignedOut { error: None };
+		self.set_status("GitHub sign-in cancelled.", cx);
+	}
+
+	/// Shows a new ranking of search results. The selection follows its
+	/// repository as the list re-sorts, so details already shown or loading
+	/// stay valid; only a selection that left the list, or whose load a new
+	/// query cancelled, loads again.
+	fn show_flake_hits(&mut self, hits: Vec<FlakeHit>, cx: &mut Context<Self>) {
+		let selected = self
+			.flake_selected
+			.and_then(|index| self.flake_results.get(index))
+			.map(|hit| hit.repo.clone());
+		self.flake_results = hits;
+		match selected.and_then(|repo| self.flake_results.iter().position(|hit| hit.repo == repo)) {
+			Some(index) => {
+				self.flake_selected = Some(index);
+				if self.flake_details.is_some() {
+					self.settle_selected_flake();
+				} else if !self.flake_detail_loading && self.flake_error.is_none() {
+					self.select_flake(index, cx);
+				}
+			}
+			None => self.select_flake(0, cx),
+		}
+	}
+
+	/// Marks the selected row evaluated once its details are in, since a search
+	/// stops waiting on slow flakes and leaves their rows without outputs.
+	fn settle_selected_flake(&mut self) {
+		let Some(details) = self.flake_details.as_ref() else {
+			return;
+		};
+		if let Some(hit) = self
+			.flake_selected
+			.and_then(|index| self.flake_results.get_mut(index))
+			.filter(|hit| hit.repo == details.repo)
+		{
+			hit.settle(details);
+		}
+	}
+
 	pub fn select_flake(&mut self, index: usize, cx: &mut Context<Self>) {
 		self.flake_epoch = self.flake_epoch.wrapping_add(1);
 		self.flake_picker_open = false;
 		self.keyboard.choice = 0;
+		self.clear_flake_details();
 		let Some(hit) = self.flake_results.get(index).cloned() else {
 			self.flake_selected = None;
 			return;
 		};
 		self.flake_selected = Some(index);
-		self.flake_details = None;
 		self.flake_detail_loading = true;
 		let epoch = self.flake_epoch;
 		let runtime = self.runtime.clone();
 		self.flake_detail_task = Some(cx.spawn(async move |this, cx| {
-			let job = runtime.spawn(async move { fetch_flake_details(&hit).await });
+			let (overview_tx, overview_rx) = tokio::sync::oneshot::channel();
+			let job = runtime.spawn(async move {
+				fetch_flake_details_with_overview(&hit, move |overview| {
+					let _ = overview_tx.send(overview);
+				})
+				.await
+			});
+			let _abort = AbortOnDrop(job.abort_handle());
+			if let Ok(overview) = overview_rx.await {
+				let _ = this.update(cx, |this, cx| {
+					if epoch == this.flake_epoch {
+						this.flake_overview = Some(overview);
+						cx.notify();
+					}
+				});
+			}
 			let result = match job.await {
-				Ok(result) => result.map_err(|error| error.to_string()),
-				Err(error) => Err(error.to_string()),
+				Ok(result) => result.map_err(|error| (access_error(&error), format!("{error:#}"))),
+				Err(error) => Err((None, error.to_string())),
 			};
 			let _ = this.update(cx, |this, cx| {
-				if epoch != this.flake_epoch || this.flake_selected != Some(index) {
+				// Every new selection or query bumps the epoch, so this is
+				// still the selected repository wherever its row moved.
+				if epoch != this.flake_epoch {
 					return;
 				}
 				this.flake_detail_loading = false;
@@ -667,8 +1018,14 @@ impl NixboxApp {
 									> 1;
 						}
 						this.flake_details = Some(details);
+						this.settle_selected_flake();
 					}
-					Err(error) => this.status = format!("Flake details failed: {error}").into(),
+					Err((Some(problem), _)) => this.on_github_access(Some(problem), cx),
+					Err((None, error)) => {
+						this.flake_picker_open = false;
+						this.status = "Flake details failed.".into();
+						this.flake_error = Some(error);
+					}
 				}
 				cx.notify();
 			});
@@ -677,8 +1034,22 @@ impl NixboxApp {
 	}
 
 	pub fn open_flake(&mut self, index: usize, cx: &mut Context<Self>) {
-		self.select_flake(index, cx);
-		self.flake_picker_open = self.flake_selected.is_some();
+		// Reopening the selected flake keeps what is already on screen.
+		if self.flake_selected != Some(index)
+			|| (self.flake_details.is_none() && !self.flake_detail_loading)
+		{
+			self.select_flake(index, cx);
+		}
+		self.keyboard.choice = 0;
+		// While details load, the picker stands open until the number of
+		// choices is known.
+		let target = self.session.engine.config.target;
+		self.flake_picker_open = self.flake_selected.is_some()
+			&& self
+				.flake_details
+				.as_ref()
+				.is_none_or(|details| flake_choices(details, target).len() > 1);
+		cx.notify();
 	}
 
 	pub fn install_flake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -901,6 +1272,32 @@ impl NixboxApp {
 		self.report_enqueued(outcome, duplicate, window, cx);
 	}
 
+	pub(crate) fn apply_recovery(
+		&mut self,
+		remedy: nixbox_core::failure::Remedy,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.repository_blocks_mutation(cx) {
+			return;
+		}
+		let undo = matches!(remedy, nixbox_core::failure::Remedy::Undo { .. });
+		match self.session.apply_remedy(remedy) {
+			Ok(Enqueued::Started(label)) if undo => {
+				window.push_notification(Notification::info(format!("Started: {label}")), cx);
+				self.set_status(
+					format!("Restored the files from before the failed changes. {label}..."),
+					cx,
+				);
+			}
+			Ok(_) if undo => {
+				self.set_status("Restored the files from before the failed changes.", cx)
+			}
+			Ok(outcome) => self.report_enqueued(outcome, "Already queued.".into(), window, cx),
+			Err(error) => self.set_status(error, cx),
+		}
+	}
+
 	fn report_enqueued(
 		&mut self,
 		outcome: Enqueued,
@@ -956,12 +1353,34 @@ impl NixboxApp {
 		}
 	}
 
+	/// Rebuilds every target whose quick-installed changes are not yet
+	/// active.
+	pub fn sync_system(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.repository_blocks_mutation(cx) {
+			return;
+		}
+		if !self.session.needs_sync() {
+			self.set_status("The system already matches the configuration.", cx);
+			return;
+		}
+		match self.session.sync() {
+			Some(label) => {
+				window.push_notification(Notification::info(format!("Started: {label}")), cx);
+				self.set_page(Page::Build, window, cx);
+				self.set_status(format!("{label}..."), cx);
+			}
+			None => self.set_status("Wait for the running rebuild before syncing.", cx),
+		}
+	}
+
 	pub fn cancel_build(&mut self, cx: &mut Context<Self>) {
 		if self.session.cancel_build() {
 			self.set_status("Cancelling the rebuild...", cx);
 		}
 	}
 
+	/// Clears the failure. A queue its recovery actions paused stays paused
+	/// until Apply now, so dismissing never starts a rebuild.
 	pub fn dismiss_error(&mut self, cx: &mut Context<Self>) {
 		self.session.dismiss_error();
 		cx.notify();
@@ -1116,6 +1535,24 @@ impl NixboxApp {
 		self.save_config(format!("Close button {state}."), cx);
 	}
 
+	/// Takes effect for the next batch the queue writes.
+	pub fn set_quick_install(&mut self, enabled: bool, cx: &mut Context<Self>) {
+		self.session.engine.config.quick_install = enabled;
+		let state = if enabled { "on" } else { "off" };
+		self.save_config(format!("Quick install {state}."), cx);
+	}
+
+	/// Takes effect the next time each managed file is written, so it never
+	/// edits the configuration on its own.
+	pub fn set_nix_format(&mut self, format: NixFormat, cx: &mut Context<Self>) {
+		self.session.engine.config.nix_format = format;
+		let indent = match format.indent {
+			IndentStyle::Tabs => "tabs".to_string(),
+			IndentStyle::Spaces => format!("{} spaces", format.indent_width),
+		};
+		self.save_config(format!("Managed Nix files indent with {indent}."), cx);
+	}
+
 	pub fn set_dendritic_detection(&mut self, enabled: bool, cx: &mut Context<Self>) {
 		if !self.nixos.staged.is_empty()
 			|| self
@@ -1133,7 +1570,7 @@ impl NixboxApp {
 			return;
 		}
 		match self.session.set_dendritic_detection(enabled) {
-			Ok(()) => {
+			Ok(restored) => {
 				self.options_epoch = self.options_epoch.wrapping_add(1);
 				self.options_cache.clear();
 				self.options = None;
@@ -1149,6 +1586,7 @@ impl NixboxApp {
 					format!("Dendritic detection {mode}. Configuration reloaded."),
 					cx,
 				);
+				self.show_restored(restored);
 			}
 			Err(error) => {
 				self.set_status(format!("Could not change detection mode: {error:#}"), cx)
@@ -1277,7 +1715,10 @@ impl NixboxApp {
 				);
 			}
 		};
-		self.session.engine = engine;
+		let restored = match self.session.change_engine(engine) {
+			Ok(restored) => restored,
+			Err(error) => return refuse(self, format!("{error:#}"), window, cx),
+		};
 		self.refresh_configuration_choices();
 		let root = self.session.config_dir();
 		self.config_dir_input.update(cx, |input, cx| {
@@ -1296,6 +1737,8 @@ impl NixboxApp {
 			done.push_str(" It has no flake.nix, so rebuilds fail until it does.");
 		}
 		self.save_config(done, cx);
+		self.show_restored(restored);
+		cx.notify();
 	}
 
 	pub(crate) fn save_config(&mut self, done: String, cx: &mut Context<Self>) {
@@ -1328,13 +1771,14 @@ impl NixboxApp {
 			return;
 		}
 		match self.session.select_configuration(choice) {
-			Ok(()) => {
+			Ok(restored) => {
 				self.options_epoch = self.options_epoch.wrapping_add(1);
 				self.options_cache.clear();
 				self.options = None;
 				self.options_task = None;
 				self.nixos.reset();
 				self.set_status(format!("Configuration set to {}.", choice.label), cx);
+				self.show_restored(restored);
 			}
 			Err(error) => self.set_status(format!("Could not change configuration: {error:#}"), cx),
 		}
@@ -1370,7 +1814,7 @@ impl NixboxApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 	use gpui_kit::component::Root;
 	use gpui_kit::test::TestWindowExt as _;
 	use gpui_kit::{AppContext as _, TestAppContext, px, size};
@@ -1378,12 +1822,68 @@ mod tests {
 	use nixbox_core::vcs::{Backend, Repository};
 	use nixbox_core::{Engine, Op, Session};
 	use nixbox_nix::build::BuildEvent;
-	use nixbox_nix::flakes::{FlakeDetails, FlakePackage};
+	use nixbox_nix::flakes::{FlakeDetails, FlakeHit, FlakePackage};
 	use nixbox_nix::manifest::Manifest;
 	use nixbox_nix::nix_log::NixLog;
 	use nixbox_nix::search::SearchHit;
 
 	use super::{NixboxApp, Page, StepKind, expand_home};
+
+	pub(crate) fn open(
+		cx: &mut TestAppContext,
+		mut config: Config,
+		home: Manifest,
+		dimensions: gpui_kit::Size<gpui_kit::Pixels>,
+	) -> (
+		gpui_kit::Entity<NixboxApp>,
+		gpui_kit::WindowHandle<Root>,
+		tokio::runtime::Runtime,
+	) {
+		cx.update(gpui_kit::init);
+		cx.update(super::bind_keys);
+		// A real flake would start an async preflight on the undriven runtime.
+		// No test may reach the host's real Nix profile.
+		config.quick_install = false;
+		config.config_dir.get_or_insert_with(|| {
+			std::env::temp_dir().join(format!("nixbox-gui-test-{}", std::process::id()))
+		});
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.expect("runtime");
+		let (session, build_rx) = Session::new(Engine::from_parts(
+			config,
+			home,
+			Manifest::default(),
+			Vec::new(),
+		));
+		let session = session
+			.without_persistence()
+			.with_runtime(runtime.handle().clone());
+		let mut app = None;
+		let handle = cx.open_window(dimensions, |window, cx| {
+			let view = cx
+				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
+			app = Some(view.clone());
+			Root::new(view, window, cx)
+		});
+		(app.expect("view"), handle, runtime)
+	}
+
+	pub(crate) fn open_default(
+		cx: &mut TestAppContext,
+	) -> (
+		gpui_kit::Entity<NixboxApp>,
+		gpui_kit::WindowHandle<Root>,
+		tokio::runtime::Runtime,
+	) {
+		open(
+			cx,
+			Config::default(),
+			Manifest::default(),
+			size(px(1180.), px(760.)),
+		)
+	}
 
 	#[test]
 	fn typed_paths_expand_a_leading_tilde() {
@@ -1398,29 +1898,54 @@ mod tests {
 	}
 
 	#[gpui_kit::test]
-	async fn package_results_appear_replace_and_clear_in_the_window(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let mut app = None;
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
+	async fn a_flake_reloads_after_a_new_query_and_one_choice_opens_no_picker(
+		cx: &mut TestAppContext,
+	) {
+		let (app, _handle, _runtime) = open_default(cx);
+		let hit = || FlakeHit::unevaluated("owner/repo".into(), String::new(), None, None);
+		app.update(cx, |app, cx| {
+			app.show_flake_hits(vec![hit()], cx);
+			assert!(app.flake_detail_loading);
+
+			// A new query cancels the load; the same row in its results restarts it.
+			app.flake_detail_loading = false;
+			app.show_flake_hits(vec![hit()], cx);
+			assert!(app.flake_detail_loading);
+
+			app.flake_detail_loading = false;
+			app.flake_details = Some(FlakeDetails {
+				repo: "owner/repo".into(),
+				repo_url: String::new(),
+				path: "flake.nix".into(),
+				description: None,
+				stars: 0,
+				topics: Vec::new(),
+				homepage: None,
+				default_branch: "main".into(),
+				pushed_at: None,
+				archived: false,
+				inputs: Vec::new(),
+				outputs: Vec::new(),
+				output_entries: Vec::new(),
+				system: "x86_64-linux".into(),
+				packages: vec![FlakePackage {
+					attr: "default".into(),
+					name: "pkg".into(),
+					version: String::new(),
+				}],
+				modules: Vec::new(),
+				nixos_module: None,
+				home_manager_module: None,
+			});
+			app.open_flake(0, cx);
+			assert!(app.flake_details.is_some());
+			assert!(!app.flake_picker_open);
 		});
-		let app = app.expect("view");
+	}
+
+	#[gpui_kit::test]
+	async fn package_results_appear_replace_and_clear_in_the_window(cx: &mut TestAppContext) {
+		let (app, handle, _runtime) = open_default(cx);
 		let hit = |attr: &str| SearchHit {
 			attr: attr.into(),
 			pname: attr.into(),
@@ -1459,26 +1984,7 @@ mod tests {
 
 	#[gpui_kit::test]
 	async fn zoom_keys_scale_the_window_and_survive_theme_changes(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		cx.update(super::bind_keys);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			Root::new(view, window, cx)
-		});
+		let (_app, handle, _runtime) = open_default(cx);
 		let window = handle.into();
 		let rem = |cx: &mut TestAppContext| {
 			cx.update_window(window, |_, window, cx| {
@@ -1513,33 +2019,42 @@ mod tests {
 	}
 
 	#[gpui_kit::test]
+	async fn flakes_page_renders_every_github_sign_in_state(cx: &mut TestAppContext) {
+		use nixbox_nix::github::Gate;
+
+		let (app, handle, _runtime) = open(
+			cx,
+			Config::default(),
+			Manifest::default(),
+			size(px(1180.), px(760.)),
+		);
+		for gate in [
+			Gate::Missing,
+			Gate::SignedOut {
+				error: Some("expired".into()),
+			},
+			Gate::SigningIn { code: None },
+			Gate::SigningIn {
+				code: Some("AB12-CD34".into()),
+			},
+		] {
+			cx.update_window(handle.into(), |_, window, cx| {
+				app.update(cx, |app, cx| {
+					app.set_page(Page::Flakes, window, cx);
+					app.github = gate.clone();
+					cx.notify();
+				});
+				window.render_frame(cx);
+			})
+			.expect("window");
+		}
+	}
+
+	#[gpui_kit::test]
 	async fn every_page_renders_with_data_and_while_building(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
 		let mut home = Manifest::default();
 		home.packages.insert("ripgrep".into());
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			home,
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-
-		let mut app = None;
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
-		});
-		let app = app.expect("view");
-
+		let (app, handle, _runtime) = open(cx, Config::default(), home, size(px(1180.), px(760.)));
 		cx.update_window(handle.into(), |_, window, cx| {
 			app.update(cx, |app, cx| {
 				app.set_page(Page::Settings, window, cx);
@@ -1779,29 +2294,7 @@ mod tests {
 
 	#[gpui_kit::test]
 	async fn tab_labels_and_the_repository_panes_render(cx: &mut TestAppContext) {
-		cx.update(gpui_kit::init);
-		let runtime = tokio::runtime::Builder::new_current_thread()
-			.enable_all()
-			.build()
-			.expect("runtime");
-		let (session, build_rx) = Session::new(Engine::from_parts(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		));
-		let session = session
-			.without_persistence()
-			.with_runtime(runtime.handle().clone());
-		let mut app = None;
-		let handle = cx.open_window(size(px(1180.), px(760.)), |window, cx| {
-			let view = cx
-				.new(|cx| NixboxApp::new(session, build_rx, runtime.handle().clone(), window, cx));
-			app = Some(view.clone());
-			Root::new(view, window, cx)
-		});
-		let app = app.expect("view");
-
+		let (app, handle, _runtime) = open_default(cx);
 		let mut widths = Vec::new();
 		for labels in TabLabels::ALL {
 			cx.update_window(handle.into(), |_, window, cx| {
@@ -1886,6 +2379,82 @@ mod tests {
 		})
 		.expect("window");
 	}
+	#[gpui_kit::test]
+	async fn nix_format_settings_save_indent_width_and_blank_lines(cx: &mut TestAppContext) {
+		use nixbox_config::{IndentStyle, NixFormat};
+
+		if !nixbox_core::test_support::in_isolated_settings(
+			"app::tests::nix_format_settings_save_indent_width_and_blank_lines",
+		) {
+			return;
+		}
+
+		cx.update(gpui_kit::init);
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let (session, build_rx) = Session::new(Engine::from_parts(
+			Config::default(),
+			Manifest::default(),
+			Manifest::default(),
+			Vec::new(),
+		));
+		let handle = cx.open_window(size(px(1180.), px(1400.)), |window, cx| {
+			let app = cx.new(|cx| {
+				let mut app = NixboxApp::new(
+					session.without_persistence(),
+					build_rx,
+					runtime.handle().clone(),
+					window,
+					cx,
+				);
+				app.page = Page::Settings;
+				app
+			});
+			Root::new(app, window, cx)
+		});
+
+		cx.update_window(handle.into(), |_, window, cx| {
+			window.render_frame(cx);
+			window
+				.within("nix-indent-width")
+				.click("nix-indent-width-2", cx);
+			assert!(!nixbox_config::settings_path().unwrap().exists());
+
+			window.within("nix-indent").click("spaces", cx);
+			assert_eq!(
+				Config::load_or_default().unwrap().nix_format,
+				NixFormat {
+					indent: IndentStyle::Spaces,
+					..NixFormat::default()
+				}
+			);
+			window
+				.within("nix-indent-width")
+				.click("nix-indent-width-2", cx);
+			window
+				.within("nix-blank-lines")
+				.click("nix-blank-lines-0", cx);
+			let spaces = NixFormat {
+				indent: IndentStyle::Spaces,
+				indent_width: 2,
+				max_blank_lines: 0,
+			};
+			assert_eq!(Config::load_or_default().unwrap().nix_format, spaces);
+
+			window.within("nix-indent").click("tabs", cx);
+			assert_eq!(
+				Config::load_or_default().unwrap().nix_format,
+				NixFormat {
+					indent: IndentStyle::Tabs,
+					..spaces
+				}
+			);
+		})
+		.unwrap();
+	}
+
 	#[gpui_kit::test]
 	async fn configuration_picker_renders_choices_and_blocks_queued_target_changes(
 		cx: &mut TestAppContext,

@@ -185,10 +185,12 @@ craneLib.buildPackage (
 						lib.makeBinPath [
 							pkgs.gh
 							pkgs.git
+							pkgs.curl
 							pkgs.jujutsu
 							pkgs.nix
 						]
-					}${lib.optionalString gui " --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath guiLibraries}"}
+					} \
+							--suffix PATH : ${lib.makeBinPath [ pkgs.xdg-utils ]}${lib.optionalString gui " --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath guiLibraries}"}
 					done
 				''
 		+ lib.optionalString gui ''

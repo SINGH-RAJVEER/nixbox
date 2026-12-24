@@ -115,7 +115,9 @@ This is expected. NixBox invalidates the catalog when the exact locked nixpkgs r
 
 ## GitHub flake search fails
 
-Verify the GitHub CLI and authentication:
+If the tab asks you to sign in, follow the prompt or run `nixbox-cli flake login`; see [Signing in](FLAKE_BROWSER.md#signing-in). A `GH_TOKEN` or `GITHUB_TOKEN` in the environment takes precedence over a sign-in, so unset a stale one first.
+
+To check the GitHub CLI and authentication by hand:
 
 ```sh
 command -v gh
@@ -123,11 +125,11 @@ gh auth status
 gh api user --jq .login
 ```
 
-The flake browser consumes GitHub code-search and repository-search quota. API errors, insufficient scopes, rate limits, and network failures appear in the status line. Package search does not depend on `gh`.
+The flake browser consumes GitHub code-search and GraphQL quota. API errors, insufficient scopes, rate limits, and network failures appear in the status line. Package search does not depend on `gh`.
 
 ## A known flake does not appear
 
-The repository must have a readable `flake.nix` at its root and expose at least one derivation package for the current system or a conventional default NixOS or Home Manager module. NixBox evaluates only the 12 strongest GitHub candidates at their resolved GitHub revision. Normal candidates have a 15-second evaluation timeout; upstream `github:` references found in other root flakes have 45 seconds. Candidates that fail evaluation or exceed the timeout are dropped. Search ranking favors repository-name matches and upstream references. Repositories with only a nested flake are excluded. GitHub indexing delay can also prevent a recent file from appearing in code search, although repository search can still find the repository.
+Search for the repository by name, as `owner/repo`, `github:owner/repo`, or its GitHub URL; that ranks it first whatever else matches. The repository must have a readable `flake.nix` at the root of its default branch. NixBox evaluates only the 12 strongest GitHub candidates, at the commit GitHub reports. A flake that fails evaluation is dropped, and so is one exposing no derivation package for the current system and no NixOS or Home Manager module, unless the query names it outright or exactly. A project whose evaluation outlasts the 20-second search wait, meaning one named outright or matching the query by repository name or owner, is still listed as "Outputs load on open"; its download continues for the rest of the session, so searching again or selecting it finds it further along. Other repositories that slow are dropped. Repositories with only a nested flake are excluded. GitHub indexing delay can also prevent a recent file from appearing in code search, although repository search can still find the repository. See [Flake browser](FLAKE_BROWSER.md#ranking) for how results are ranked.
 
 ## Flake details show the wrong capabilities
 
@@ -162,7 +164,7 @@ printf '%s\n' "$USER"
 
 If Home Manager is intentionally integrated into `nixosConfigurations`, the fallback is correct.
 
-## A managed file exists but the rebuild cannot see it
+## A changed file exists but the rebuild cannot see it
 
 Git-backed flakes ignore untracked paths. NixBox runs `git add --intent-to-add` for changed generated and entry files, but that can fail if Git is missing, permissions block the index, or the path is outside the discovered work tree.
 
@@ -170,24 +172,25 @@ Inspect the target repository and add the file explicitly:
 
 ```sh
 git -C ~/.config/nixos status --short
-git -C ~/.config/nixos add --intent-to-add -- nixbox-home-packages.nix
+git -C ~/.config/nixos add --intent-to-add -- home.nix
 ```
 
-Use the correct generated filename and configuration root for the active target.
+Use the correct filename and configuration root for the active target.
 
-## NixBox could not add the generated import
+## NixBox cannot edit the main file
 
-The generated module remains on disk, but the main entry file was missing or its structure did not match the text editor. Add the import manually:
+NixBox adds packages, flake outputs and options to the target's main file, so the file must exist; NixBox reports an error rather than creating it. It also refuses a package list that is not written as a plain list, such as `home.packages = lib.mkAfter [ ... ];`, because a second binding would not evaluate. Rewrite it as `home.packages = [ ... ];`, or keep managing that list by hand:
 
 ```nix
+{ pkgs, ... }:
 {
-	imports = [
-		./nixbox-home-packages.nix
+	home.packages = [
+		pkgs.fd
 	];
 }
 ```
 
-Use `nixbox-system-packages.nix` for the NixOS target. Flake outputs share these package files.
+The NixOS target uses `environment.systemPackages` the same way.
 
 ## An external package is marked inline and cannot migrate
 
@@ -204,7 +207,7 @@ Complex expressions remain unsupported even when moved to a dedicated line. Keep
 
 ## A rebuild failed but files still changed
 
-This is expected under the current operation model. NixBox writes manifests and source migrations before starting the rebuild and does not roll them back. Inspect the configuration repository diff, correct the Nix error, and rebuild again. If the change should be abandoned, restore the relevant files through version control rather than editing only the generated marker block.
+This is expected under the current operation model. NixBox writes manifests and source migrations before starting the rebuild and keeps them when it fails. In the TUI or GUI, the **Undo** recovery action restores the files the failed batch changed. It is offered in the same session while the files still match what the batch wrote. Otherwise, inspect the configuration repository diff, correct the Nix error, and rebuild again. For unfree, insecure, broken, and unsupported packages, and for a managed package that fails to build, see [Rebuild failure recovery](REBUILD_FAILURES.md). If the change should be abandoned, restore the relevant files through version control rather than editing only the generated marker block.
 
 ## A cancelled or crashed operation returns after restart
 

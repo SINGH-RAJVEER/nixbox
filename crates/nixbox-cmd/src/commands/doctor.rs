@@ -233,26 +233,25 @@ fn main_file(engine: &Engine, scope: Target) -> Check {
 }
 
 fn imported(engine: &Engine, scope: Target) -> Check {
-	let managed = engine.config.managed_file_for(scope);
+	let managed = engine.integration_file_for(scope);
 	match engine.import_state(scope) {
 		ImportState::Imported => Check {
 			name: "imports",
 			level: Level::Ok,
-			detail: format!("{} is imported", managed.display()),
+			detail: format!("{} is available", managed.display()),
 		},
-		// Not a failure: the next install inserts the import itself.
 		ImportState::NotImported => Check {
 			name: "imports",
 			level: Level::Warn,
 			detail: format!(
-				"{} is not imported yet; nixbox adds the import on the next change",
+				"{} has no active package declarations for this target",
 				managed.display()
 			),
 		},
 		ImportState::MainFileMissing => Check {
 			name: "imports",
 			level: Level::Warn,
-			detail: "no main config file to import from".into(),
+			detail: "no main configuration file for this target".into(),
 		},
 	}
 }
@@ -287,7 +286,7 @@ async fn gh_available() -> Check {
 			name: "gh",
 			level: Level::Warn,
 			detail:
-				"`gh` is missing or not logged in; `nixbox-cli flake search` needs `gh auth login`"
+				"`gh` is missing or not logged in; run `nixbox-cli flake login` to use `flake search`"
 					.into(),
 		}
 	}

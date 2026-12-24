@@ -235,12 +235,13 @@ fn plain_value(value: &Value) -> Option<Value> {
 
 /// Evaluates every option in `paths` at once, with what deciding whether
 /// nixbox may write each one needs. `settings_file` is the name of nixbox's
-/// settings module, whose own definitions do not lock an option. Paths no
-/// longer declared are left out.
-pub async fn inspect_group(
+/// settings module, whose own definitions do not lock an option, and `file`
+/// the settings source in use. Paths no longer declared are left out.
+pub async fn inspect_group_in(
 	configuration: &NixosConfiguration,
 	paths: &[OptionPath],
 	settings_file: &str,
+	file: &crate::SettingsFile,
 	limit: Duration,
 ) -> Result<Vec<EditableOption>> {
 	let group: RawGroup = evaluate(
@@ -253,7 +254,9 @@ pub async fn inspect_group(
 		limit,
 	)
 	.await?;
-	Ok(group.into_options(settings_file))
+	let mut options = group.into_options(settings_file);
+	file.lock_unrecognised(options.iter_mut().map(|option| &mut option.entry));
+	Ok(options)
 }
 
 /// Lists output names without forcing their configurations to evaluate.
@@ -278,24 +281,6 @@ pub async fn discover_options(
 	catalog.options.sort_by(|a, b| a.path.cmp(&b.path));
 	catalog.options.dedup_by(|a, b| a.path == b.path);
 	Ok(catalog)
-}
-
-/// Evaluates just the selected option's value and provenance.
-pub async fn inspect_option(
-	configuration: &NixosConfiguration,
-	path: &[String],
-	limit: Duration,
-) -> Result<SystemOptionDetails> {
-	evaluate(
-		serde_json::json!({
-			"root": configuration.root,
-			"host": configuration.host,
-			"mode": "inspect",
-			"path": path,
-		}),
-		limit,
-	)
-	.await
 }
 
 async fn evaluate<T: serde::de::DeserializeOwned>(query: Value, limit: Duration) -> Result<T> {
@@ -510,7 +495,14 @@ mod tests {
 			catalog.options.len() < 100,
 			"Recursive schema must be bounded"
 		);
-		for (name, expected) in [
+		let inspect = async |configuration: &NixosConfiguration, paths: &[OptionPath]| {
+			let settings = "nixbox-system-settings.nix";
+			let file = crate::SettingsFile::new(configuration.root.join(settings));
+			inspect_group_in(configuration, paths, settings, &file, limit)
+				.await
+				.unwrap()
+		};
+		let expected = [
 			(
 				"custom.enable",
 				InspectedValue::Available(Value::Bool(false)),
@@ -524,45 +516,43 @@ mod tests {
 			("credentials.apiToken", InspectedValue::Sensitive),
 			("credentials.password", InspectedValue::Sensitive),
 			("users.users.<name>.active", InspectedValue::Template),
-		] {
-			let inspected = inspect_option(&configuration, &path(name), limit)
-				.await
-				.unwrap();
-			assert_eq!(inspected.value, expected, "{name}");
+		];
+		let paths: Vec<OptionPath> = expected.iter().map(|(name, _)| path(name)).collect();
+		let inspected = inspect(&configuration, &paths).await;
+		assert_eq!(inspected.len(), expected.len());
+		for ((name, expected), option) in expected.into_iter().zip(&inspected) {
+			assert_eq!(option.details.value, expected, "{name}");
 		}
-		let inspected = inspect_option(&configuration, &path("custom.greeting"), limit)
-			.await
-			.unwrap();
-		assert_eq!(inspected.default.as_deref(), Some("\"hello\""));
-		assert!(!inspected.definitions.unwrap().is_empty());
-		let inspected = inspect_option(&configuration, &path("custom.large"), limit)
-			.await
-			.unwrap();
-		let InspectedValue::Available(value) = inspected.value else {
+		let greeting = &inspected[1].details;
+		assert_eq!(greeting.default.as_deref(), Some("\"hello\""));
+		assert!(!greeting.definitions.as_ref().unwrap().is_empty());
+		let values = inspect(
+			&configuration,
+			&[path("custom.large"), path("custom.settings")],
+		)
+		.await;
+		let [large, settings] = &values[..] else {
+			panic!("both options are declared");
+		};
+		let InspectedValue::Available(value) = &large.details.value else {
 			panic!("list value");
 		};
 		assert_eq!(value["items"].as_array().unwrap().len(), 20);
 		assert_eq!(value["truncated"], true);
-		let inspected = inspect_option(&configuration, &path("custom.settings"), limit)
-			.await
-			.unwrap();
-		let InspectedValue::Available(value) = inspected.value else {
+		let InspectedValue::Available(value) = &settings.details.value else {
 			panic!("settings value");
 		};
 		assert_eq!(value["items"]["apiToken"]["_nixbox"], "sensitive");
 		assert_eq!(value["items"]["enabled"], true);
-		let group = inspect_group(
+		let group = inspect(
 			&configuration,
 			&[
 				path("custom.enable"),
 				path("custom.greeting"),
 				path("custom.deleted"),
 			],
-			"nixbox-system-settings.nix",
-			limit,
 		)
-		.await
-		.unwrap();
+		.await;
 		assert_eq!(group.len(), 2, "Undeclared paths are left out");
 		assert_eq!(group[0].entry.kind, OptionKind::Bool);
 		assert_eq!(group[0].entry.value, Some(Value::Bool(false)));
@@ -574,17 +564,10 @@ mod tests {
 			host: "host with \"quotes\"".into(),
 			..configuration
 		};
-		let inspected = inspect_option(&configuration, &["custom".into(), "a.b".into()], limit)
-			.await
-			.unwrap();
+		let dotted = inspect(&configuration, &[vec!["custom".into(), "a.b".into()]]).await;
 		assert_eq!(
-			inspected.value,
+			dotted[0].details.value,
 			InspectedValue::Available(Value::String("a dotted segment".into()))
-		);
-		assert!(
-			inspect_option(&configuration, &path("custom.deleted"), limit)
-				.await
-				.is_err()
 		);
 		let broken = NixosConfiguration {
 			host: "broken".into(),

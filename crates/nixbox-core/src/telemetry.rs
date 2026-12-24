@@ -307,10 +307,7 @@ async fn worker(
 	}
 }
 
-async fn transmit(destination: &Destination, report: &Report) {
-	if report.validate().is_err() {
-		return;
-	}
+fn http_client(https_only: bool) -> reqwest::Result<reqwest::Client> {
 	let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 	let tls = rustls::ClientConfig::builder_with_provider(
 		rustls::crypto::aws_lc_rs::default_provider().into(),
@@ -319,9 +316,9 @@ async fn transmit(destination: &Destination, report: &Report) {
 	.expect("AWS-LC supports the default TLS versions")
 	.with_root_certificates(roots)
 	.with_no_client_auth();
-	let Ok(client) = reqwest::Client::builder()
+	reqwest::Client::builder()
 		.use_preconfigured_tls(tls)
-		.https_only(destination.https_only)
+		.https_only(https_only)
 		.redirect(reqwest::redirect::Policy::none())
 		.referer(false)
 		.retry(reqwest::retry::never())
@@ -330,7 +327,13 @@ async fn transmit(destination: &Destination, report: &Report) {
 		.connect_timeout(Duration::from_secs(1))
 		.timeout(Duration::from_secs(2))
 		.build()
-	else {
+}
+
+async fn transmit(destination: &Destination, report: &Report) {
+	if report.validate().is_err() {
+		return;
+	}
+	let Ok(client) = http_client(destination.https_only) else {
 		return;
 	};
 	let _ = client.post(&destination.url).json(report).send().await;

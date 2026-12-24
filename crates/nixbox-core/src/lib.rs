@@ -7,15 +7,20 @@
 //! through rebuilds for the interactive front-ends; front-ends own
 //! presentation, not policy.
 
+pub mod config_migration;
 pub mod configurations;
 mod dendritic_ops;
 pub mod engine;
+pub mod failure;
 pub mod flakes;
 pub mod hardware;
+pub mod legacy;
 pub mod op;
 pub mod options;
+pub mod preflight;
 pub mod profile;
 pub mod progress;
+pub mod quick;
 pub mod rebuild;
 pub mod report;
 pub mod search;
@@ -24,6 +29,8 @@ pub mod settings_pages;
 pub mod state;
 pub mod system_options;
 pub mod telemetry;
+#[cfg(feature = "test-util")]
+pub mod test_support;
 pub mod text_motion;
 pub mod vcs;
 
@@ -35,6 +42,7 @@ pub use op::{
 };
 pub use options::{OptionChange, load_options};
 pub use profile::Activation;
+pub use quick::{QuickInstall, QuickState};
 pub use rebuild::{Escalation, HOME_FALLBACK_NOTE, RebuildCommand};
 pub use report::{LogReporter, Reporter, SilentReporter};
 pub use session::{BuildEnded, Enqueued, Restored, Session};
@@ -75,6 +83,9 @@ pub(crate) mod tests {
 			Config {
 				home_manager_main_file: Some(self.path.join("home.nix")),
 				nixos_main_file: Some(self.path.join("configuration.nix")),
+				// Tests opt in, so a rebuild test never touches the host's
+				// real Nix profile.
+				quick_install: false,
 				..Config::default()
 			}
 		}
@@ -125,6 +136,22 @@ pub(crate) mod tests {
 			previous_config,
 			previous_settings,
 			_guard: guard,
+		}
+	}
+
+	/// Writes an empty module for each target that has no main file yet,
+	/// since nixbox adds packages to the main file rather than creating one.
+	pub(crate) fn main_files(config: &Config) {
+		for target in [
+			nixbox_config::Target::HomeManager,
+			nixbox_config::Target::NixosSystem,
+		] {
+			let path = config.main_file_for(target);
+			if !path.exists() {
+				std::fs::create_dir_all(path.parent().expect("main file directory"))
+					.expect("create main file directory");
+				std::fs::write(&path, "{ pkgs, ... }:\n{\n}\n").expect("write main file");
+			}
 		}
 	}
 

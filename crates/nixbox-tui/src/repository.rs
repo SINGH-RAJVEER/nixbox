@@ -7,7 +7,8 @@
 use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use nixbox_core::vcs::{Backend, Repository, Review, Vcs, Visibility};
+use nixbox_core::vcs::diff::{Change, Diff, Kind};
+use nixbox_core::vcs::{Backend, Repository, Review, Snapshot, Vcs, Visibility};
 use ratatui::{
 	Frame,
 	layout::{Constraint, Layout, Rect},
@@ -195,14 +196,6 @@ pub(crate) struct Outcome {
 	snapshot: Result<Snapshot, String>,
 }
 
-#[derive(Debug, Clone)]
-struct Snapshot {
-	repository: Option<Repository>,
-	origin: Option<String>,
-	suggestion: String,
-	review: Result<Option<Review>, String>,
-}
-
 #[cfg(test)]
 impl Outcome {
 	/// A refresh that found no repository.
@@ -272,7 +265,9 @@ fn start(app: &mut App, tx: &mpsc::Sender<AppEvent>, action: Action) {
 			let vcs = Vcs::new(&config).map_err(|error| format!("{error:#}"))?;
 			let notice = run(&vcs, action).map_err(|error| format!("{error:#}"));
 			let committed = committing && notice.is_ok();
-			let snapshot = snapshot(&vcs, message.as_deref()).map_err(|error| format!("{error:#}"));
+			let snapshot = vcs
+				.snapshot(message.as_deref())
+				.map_err(|error| format!("{error:#}"));
 			Ok(Outcome {
 				notice,
 				committed,
@@ -312,27 +307,6 @@ fn run(vcs: &Vcs, action: Action) -> anyhow::Result<String> {
 			vcs.create_remote(&name, visibility)?;
 			format!("Created {name} and added it as origin. Nothing pushed.")
 		}
-	})
-}
-
-fn snapshot(vcs: &Vcs, message: Option<&str>) -> anyhow::Result<Snapshot> {
-	let repository = vcs.detect()?;
-	let suggestion = vcs.suggested_message()?;
-	let (origin, review) = if repository.is_some() {
-		(
-			vcs.origin()?,
-			vcs.review(message)
-				.map(Some)
-				.map_err(|error| format!("{error:#}")),
-		)
-	} else {
-		(None, Ok(None))
-	};
-	Ok(Snapshot {
-		repository,
-		origin,
-		suggestion,
-		review,
 	})
 }
 
@@ -610,92 +584,6 @@ pub(crate) fn hints(app: &App) -> &'static str {
 		None => {
 			"↑↓ files  m message  c commit  p push  r refresh  s status  pgup/pgdn scroll  tab/shift-tab tabs"
 		}
-	}
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Change {
-	Added,
-	Deleted,
-	Renamed,
-	Modified,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-	/// `diff --git`, which starts a file.
-	File,
-	/// Metadata between a file header and its first hunk.
-	Header,
-	Hunk,
-	Added,
-	Removed,
-	Context,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileDiff {
-	path: String,
-	change: Change,
-	added: usize,
-	removed: usize,
-	/// This file's lines within `Diff::lines`.
-	lines: Range<usize>,
-}
-
-/// A Git-format diff split into kinds of lines and per-file sections.
-#[derive(Debug, Default)]
-struct Diff {
-	lines: Vec<(Kind, String)>,
-	files: Vec<FileDiff>,
-}
-
-impl Diff {
-	fn parse(text: &str) -> Self {
-		let mut diff = Self::default();
-		let mut in_hunk = false;
-		for (index, raw) in text.lines().enumerate() {
-			let kind = if let Some(header) = raw.strip_prefix("diff --git ") {
-				in_hunk = false;
-				diff.files.push(FileDiff {
-					path: header
-						.split_once(" b/")
-						.map_or(header, |(_, path)| path)
-						.to_owned(),
-					change: Change::Modified,
-					added: 0,
-					removed: 0,
-					lines: index..index,
-				});
-				Kind::File
-			} else if raw.starts_with("@@") {
-				in_hunk = true;
-				Kind::Hunk
-			} else if !in_hunk {
-				Kind::Header
-			} else if raw.starts_with('+') {
-				Kind::Added
-			} else if raw.starts_with('-') {
-				Kind::Removed
-			} else {
-				Kind::Context
-			};
-			if let Some(file) = diff.files.last_mut() {
-				file.lines.end = index + 1;
-				match kind {
-					Kind::Added => file.added += 1,
-					Kind::Removed => file.removed += 1,
-					Kind::Header if raw.starts_with("new file mode") => file.change = Change::Added,
-					Kind::Header if raw.starts_with("deleted file mode") => {
-						file.change = Change::Deleted
-					}
-					Kind::Header if raw.starts_with("rename from") => file.change = Change::Renamed,
-					_ => {}
-				}
-			}
-			diff.lines.push((kind, raw.replace('\t', "    ")));
-		}
-		diff
 	}
 }
 
@@ -1128,17 +1016,8 @@ fn draw_actions(f: &mut Frame, area: Rect, app: &App) {
 mod tests {
 	use super::*;
 	use crate::app::QueuedOp;
-	use nixbox_config::{Config, Target};
-	use nixbox_nix::Manifest;
-
-	fn app() -> App {
-		App::new(
-			Config::default(),
-			Manifest::default(),
-			Manifest::default(),
-			Vec::new(),
-		)
-	}
+	use crate::app::tests::test_app as app;
+	use nixbox_config::Target;
 
 	fn key(code: KeyCode) -> KeyEvent {
 		KeyEvent::new(code, KeyModifiers::NONE)
@@ -1246,30 +1125,6 @@ mod tests {
 	}
 
 	#[test]
-	fn diffs_split_into_files_with_counts_and_kinds() {
-		let diff = Diff::parse(
-			"diff --git a/home.nix b/home.nix\n\
-			 --- a/home.nix\n\
-			 +++ b/home.nix\n\
-			 @@ -1,2 +1,2 @@\n\
-			 -  old\n\
-			 +  new\n\
-			 diff --git a/nixbox/packages.nix b/nixbox/packages.nix\n\
-			 new file mode 100644\n\
-			 @@ -0,0 +1 @@\n\
-			 +[ ]\n",
-		);
-		assert_eq!(diff.files.len(), 2);
-		assert_eq!(diff.files[0].path, "home.nix");
-		assert_eq!(diff.files[0].change, Change::Modified);
-		assert_eq!((diff.files[0].added, diff.files[0].removed), (1, 1));
-		assert_eq!(diff.files[0].lines, 0..6);
-		assert_eq!(diff.lines[2].0, Kind::Header);
-		assert_eq!(diff.files[1].change, Change::Added);
-		assert_eq!(diff.files[1].lines, 6..10);
-	}
-
-	#[test]
 	fn commit_follows_the_review_and_refuses_queue_or_build() {
 		let root = std::env::temp_dir().join(format!("nixbox-tui-review-{}", std::process::id()));
 		std::fs::create_dir_all(&root).unwrap();
@@ -1284,7 +1139,7 @@ mod tests {
 			Ok(Outcome {
 				notice: Ok("Review refreshed.".into()),
 				committed: false,
-				snapshot: Ok(snapshot(&vcs, None).unwrap()),
+				snapshot: Ok(vcs.snapshot(None).unwrap()),
 			}),
 		);
 		let generated = app.repository.message.text.clone();

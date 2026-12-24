@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 use clap::Args;
 use nixbox_config::Target;
+use nixbox_core::quick::{self, QuickOutcome, QuickState};
 use nixbox_core::rebuild::LogFormat;
 use nixbox_core::telemetry::{self, Telemetry};
 use nixbox_core::{
@@ -35,6 +36,10 @@ pub struct ApplyOpts {
 	/// Write manifests but skip profile updates and configuration activation.
 	#[arg(long, visible_alias = "no-activate")]
 	pub no_rebuild: bool,
+
+	/// Rebuild now even when quick install is on.
+	#[arg(long, conflicts_with = "no_rebuild")]
+	pub rebuild: bool,
 
 	/// Do not ask before changing the configuration.
 	#[arg(long, short = 'y')]
@@ -79,8 +84,16 @@ pub async fn execute_with(
 	activation: Option<Activation>,
 	telemetry: &Telemetry,
 ) -> Result<ExitCode> {
+	// The same rule the GUI and TUI follow, decided before anything is written.
+	let quick_install = activation.is_none()
+		&& !opts.rebuild
+		&& !opts.no_rebuild
+		&& quick::applies(engine, plan.scope, &plan.ops);
 	let activation = activation.unwrap_or_else(|| engine.activation_for(&plan.ops));
 	let action = match activation {
+		_ if quick_install => {
+			"add the change to your profile and leave the rebuild for `sync`".into()
+		}
 		Activation::Packages => format!("update the {} package profile", plan.scope.label()),
 		Activation::Configuration => format!("rebuild {}", target_name(plan.scope)),
 		Activation::Update => "update every flake input and rebuild the system".into(),
@@ -109,8 +122,13 @@ pub async fn execute_with(
 	if plan.ops.is_empty() {
 		// `nixbox-cli apply` rewrites the managed file even with nothing queued,
 		// so a hand-edited or deleted file is restored before the rebuild.
+		engine.reload()?;
 		let managed = engine.write_manifest(plan.scope)?;
 		reporter.info(format!("Wrote {}.", managed.path().display()));
+	}
+
+	if quick_install {
+		return run_quick(engine, plan.scope, &plan.ops).await;
 	}
 
 	if opts.no_rebuild {
@@ -129,6 +147,65 @@ pub async fn execute_with(
 		rest => format!("{} change(s)", rest.len()),
 	};
 	run_activation(engine, plan.scope, &label, activation, telemetry).await
+}
+
+/// Changes the user's profile to match `ops`, already written, and records
+/// `scope` as waiting for `sync`: the quick install the GUI and TUI run.
+async fn run_quick(engine: &Engine, scope: Target, ops: &[Op]) -> Result<ExitCode> {
+	let mut state = QuickState::load();
+	let mut steps = Vec::new();
+	for op in ops {
+		if let Some(note) = state.plan(engine, scope, op, &mut steps) {
+			eprintln!("  {note}");
+		}
+	}
+	state.mark_unsynced(&engine.config.identity(), scope);
+	state.save()?;
+
+	let (cancel_tx, cancel_rx) = oneshot::channel();
+	let run = quick::run(
+		engine.config.config_root(),
+		steps,
+		|line| eprintln!("{line}"),
+		cancel_rx,
+	);
+	tokio::pin!(run);
+	let mut cancel = Some(cancel_tx);
+	let (outcome, added) = loop {
+		tokio::select! {
+			result = &mut run => break result,
+			_ = tokio::signal::ctrl_c(), if cancel.is_some() => {
+				eprintln!("Cancelling; waiting for nix to stop.");
+				if let Some(tx) = cancel.take() {
+					let _ = tx.send(());
+				}
+			}
+		}
+	};
+	let mut state = QuickState::load();
+	state.installs.extend(added);
+	state.save()?;
+
+	let sync = format!(
+		"{}{} sync",
+		crate::program(),
+		selection_flags(&engine.config)
+	);
+	match outcome {
+		QuickOutcome::Succeeded => {
+			eprintln!("Done. The configuration is written; run `{sync}` to rebuild it.");
+			Ok(ExitCode::SUCCESS)
+		}
+		QuickOutcome::Cancelled => {
+			eprintln!("Cancelled. The configuration is written; run `{sync}` to rebuild it.");
+			Ok(ExitCode::from(EXIT_FAILURE))
+		}
+		QuickOutcome::Failed(error) => {
+			eprintln!("{error}");
+			eprintln!("Run `{sync}` to rebuild the configuration.");
+			Ok(ExitCode::from(EXIT_REBUILD_FAILED))
+		}
+	}
 }
 
 /// Asks before changing anything. A non-interactive stdin has to pass
@@ -176,6 +253,8 @@ pub(crate) async fn run_activation(
 	telemetry: &Telemetry,
 ) -> Result<ExitCode> {
 	let attempt = telemetry.begin_activation(scope, activation);
+	let syncs = quick::syncs(scope, activation);
+	let cleanup = QuickState::load().cleanup_for(&syncs);
 	if let Some(saved) = PersistedState::load() {
 		saved.ensure_context(&engine.config)?;
 	}
@@ -195,11 +274,24 @@ pub(crate) async fn run_activation(
 	let mut cancel = Some(cancel_tx);
 	let mut outcome = Outcome::Succeeded;
 	let mut terminal_outcome = None;
+	let mut errors = Vec::<String>::new();
 	loop {
 		tokio::select! {
 			event = build_rx.recv() => {
 				match event {
-					Some(BuildEvent::Line(line)) => eprintln!("{line}"),
+					Some(BuildEvent::Line(line)) => {
+						let clean = nixbox_nix::nix_log::strip_ansi(&line);
+						if clean.trim_start().starts_with("error:") {
+							if errors.len() == 64 { errors.remove(0); }
+							errors.push(clean);
+						} else if let Some(error) = errors.last_mut()
+							&& error.len() < 16_384
+						{
+							error.push('\n');
+							error.push_str(&clean);
+						}
+						eprintln!("{line}");
+					}
 					Some(BuildEvent::Nix(log)) => {
 						for line in log.plain_lines() {
 							eprintln!("{line}");
@@ -247,6 +339,15 @@ pub(crate) async fn run_activation(
 	match &outcome {
 		Outcome::Succeeded => {
 			finish_in_progress(None);
+			// Any switch brings its targets in step with their configuration,
+			// so the quick profile entries it replaces can go, as in the GUI
+			// and TUI.
+			if !syncs.is_empty() {
+				quick::remove(&cleanup, |line| eprintln!("{line}")).await;
+				let mut state = QuickState::load();
+				state.mark_synced(&engine.config.identity(), &syncs, &cleanup);
+				let _ = state.save();
+			}
 			eprintln!("Done.");
 		}
 		Outcome::Cancelled => {
@@ -258,6 +359,21 @@ pub(crate) async fn run_activation(
 		}
 		Outcome::Failed(error) => {
 			finish_in_progress(Some(error.clone()));
+			if let Some(failure) = nixbox_nix::failure::classify(&errors)
+				&& let Some(mut state) = PersistedState::load()
+			{
+				state.last_failure = Some(nixbox_core::failure::FailedRebuild {
+					scope,
+					failure,
+					batch: Vec::new(),
+					activation,
+				});
+				state.save()?;
+				eprintln!(
+					"Run `{} resume --recovery` to see available recovery actions.",
+					crate::program()
+				);
+			}
 			eprintln!("Activation failed: {error}");
 			eprintln!(
 				"Your manifests are written; fix the error and run `{} {retry}`.",
@@ -323,6 +439,7 @@ fn finish_in_progress(error: Option<String>) {
 	let mut state = PersistedState::load().unwrap_or_default();
 	state.in_progress = None;
 	state.last_error = error;
+	state.last_failure = None;
 	let _ = state.save();
 }
 

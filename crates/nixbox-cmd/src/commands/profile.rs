@@ -59,7 +59,7 @@ pub async fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 				eprintln!(
 					"Rolled back the {} package profile. Its packages are still listed in {}, so the next install, `apply`, rebuild or reboot restores them; remove them there to make this permanent.",
 					scope.label(),
-					global.engine()?.config.managed_file_for(scope).display()
+					global.engine()?.integration_file_for(scope).display()
 				);
 			}
 			Ok(code)
@@ -73,17 +73,16 @@ async fn setup(apply: &ApplyOpts, global: &GlobalArgs) -> Result<ExitCode> {
 	let path = profile::profile_path(scope)?;
 	let home_inside_nixos = scope == Target::HomeManager
 		&& engine.config.home_configuration.is_none()
-		&& !flake_has_home_configuration(&engine.config.home_manager_dir()).await;
+		&& (engine.config.native_modules_dir.is_some()
+			|| !flake_has_home_configuration(&engine.config.home_manager_dir()).await);
 	let mut summary = vec![format!(
 		"move the {} packages into the profile at {}",
 		scope.label(),
 		path.display()
 	)];
 	if home_inside_nixos {
-		summary.push(format!(
-			"put the profile on PATH for every shell through {}",
-			engine.config.home_integration_file().display()
-		));
+		summary
+			.push("put the profile on PATH for every shell through the NixOS configuration".into());
 	}
 	summary.push(format!(
 		"rebuild {} once; later package changes only update the profile",
@@ -106,7 +105,7 @@ async fn setup(apply: &ApplyOpts, global: &GlobalArgs) -> Result<ExitCode> {
 	if status == SetupStatus::NotActivated {
 		eprintln!(
 			"The rebuild finished without activating the profile. Check that {} is imported by the configuration that was rebuilt.",
-			engine.config.managed_file_for(scope).display()
+			engine.integration_file_for(scope).display()
 		);
 		return Ok(ExitCode::from(EXIT_FAILURE));
 	}

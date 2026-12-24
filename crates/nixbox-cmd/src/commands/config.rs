@@ -8,7 +8,9 @@ use std::process::ExitCode;
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
-use nixbox_config::{Config, InputMode, THEMES, TabLabels, Target, settings_path};
+use nixbox_config::{
+	Config, IndentStyle, InputMode, NixFormat, THEMES, TabLabels, Target, settings_path,
+};
 use serde_json::json;
 
 use crate::cli::GlobalArgs;
@@ -16,7 +18,7 @@ use crate::commands::target_name;
 use crate::render;
 
 /// Every key `get`/`set` understands, in the order `show` prints them.
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 22] = [
 	"channel",
 	"target",
 	"theme",
@@ -24,6 +26,12 @@ const KEYS: [&str; 16] = [
 	"tab-labels",
 	"close-button",
 	"dendritic-detection",
+	"quick-install",
+	"nix-indent",
+	"nix-indent-width",
+	"nix-blank-lines",
+	"config-migration",
+	"preflight-eval",
 	"telemetry-enabled",
 	"telemetry-app-starts",
 	"telemetry-activation-outcomes",
@@ -37,14 +45,29 @@ const KEYS: [&str; 16] = [
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
+	/// Preview or apply adoption of legacy modules into the existing configuration.
+	Migrate {
+		/// Show the plan without writing anything.
+		#[arg(long)]
+		dry_run: bool,
+		/// Verify and write the planned files.
+		#[arg(long)]
+		yes: bool,
+		/// Skip evaluating option types during preview.
+		#[arg(long)]
+		no_eval: bool,
+		/// Compare evaluations on scratch copies during preview too.
+		#[arg(long)]
+		verify: bool,
+	},
 	/// Preview or apply conversion of owned modules into native flake-parts files.
 	MigrateDendritic {
 		#[arg(long)]
 		dry_run: bool,
 		#[arg(long)]
 		yes: bool,
-		/// Also move existing root-level flake-parts files into the tree.
-		#[arg(long)]
+		/// Compatibility alias for adopting root-level files in place.
+		#[arg(long, hide = true)]
 		relocate: bool,
 	},
 	/// Inspect detected targets, diagnostics, and managed-file placement without writing.
@@ -67,8 +90,25 @@ pub enum Action {
 	},
 }
 
-pub fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
+pub async fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 	match action {
+		Action::Migrate {
+			dry_run,
+			yes,
+			no_eval,
+			verify,
+		} => {
+			crate::commands::config_migrate::run(
+				&crate::commands::config_migrate::Options {
+					dry_run: *dry_run,
+					yes: *yes,
+					no_eval: *no_eval,
+					verify: *verify,
+				},
+				global,
+			)
+			.await
+		}
 		Action::MigrateDendritic {
 			dry_run,
 			yes,
@@ -111,10 +151,7 @@ pub fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 					"review with --dry-run --json, then pass --yes to apply this migration"
 				);
 				if let Some(saved) = nixbox_core::PersistedState::load() {
-					anyhow::ensure!(
-						saved.pending_queue.is_empty() && saved.in_progress.is_none(),
-						"finish or discard saved work before migrating managed modules"
-					);
+					saved.ensure_idle("migrating managed modules")?;
 				}
 				nixbox_core::apply_managed_migration(&config, &changes)?;
 			}
@@ -147,6 +184,12 @@ fn show(global: &GlobalArgs) -> Result<ExitCode> {
 				"tab-labels": config.tab_labels.name(),
 				"close-button": config.close_button,
 				"dendritic-detection": config.dendritic_detection,
+				"quick-install": config.quick_install,
+				"nix-indent": config.nix_format.indent.name(),
+				"nix-indent-width": config.nix_format.indent_width,
+				"nix-blank-lines": config.nix_format.max_blank_lines,
+				"config-migration": config.config_migration,
+				"preflight-eval": config.preflight_eval,
 				"telemetry-enabled": config.telemetry.enabled,
 				"telemetry-app-starts": config.telemetry.app_starts,
 				"telemetry-activation-outcomes": config.telemetry.activation_outcomes,
@@ -219,15 +262,44 @@ fn set(key: &str, value: &str) -> Result<ExitCode> {
 		"close-button" => config.close_button = parse_close_button(value)?,
 		"dendritic-detection" => {
 			if let Some(saved) = nixbox_core::PersistedState::load() {
-				anyhow::ensure!(
-					saved.pending_queue.is_empty() && saved.in_progress.is_none(),
-					"finish or discard saved work before changing detection mode"
-				);
+				saved.ensure_idle("changing detection mode")?;
 			}
 			config.dendritic_detection = match value {
 				"true" => true,
 				"false" => false,
 				_ => bail!("dendritic-detection must be true or false"),
+			};
+		}
+		"quick-install" => {
+			config.quick_install = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("quick-install must be true or false"),
+			};
+		}
+		"nix-indent" => {
+			config.nix_format.indent = IndentStyle::from_name(value).ok_or_else(|| {
+				anyhow::anyhow!("unknown indent `{value}`. Use `tabs` or `spaces`")
+			})?;
+		}
+		"nix-indent-width" => {
+			config.nix_format.indent_width = parse_in(key, value, NixFormat::INDENT_WIDTHS)?;
+		}
+		"nix-blank-lines" => {
+			config.nix_format.max_blank_lines = parse_in(key, value, NixFormat::MAX_BLANK_LINES)?;
+		}
+		"config-migration" => {
+			config.config_migration = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("config-migration must be true or false"),
+			};
+		}
+		"preflight-eval" => {
+			config.preflight_eval = match value {
+				"true" => true,
+				"false" => false,
+				_ => bail!("preflight-eval must be true or false"),
 			};
 		}
 		"config-dir" => {
@@ -271,6 +343,12 @@ fn read(config: &Config, key: &str) -> Option<String> {
 		"tab-labels" => config.tab_labels.name().to_string(),
 		"close-button" => config.close_button.to_string(),
 		"dendritic-detection" => config.dendritic_detection.to_string(),
+		"quick-install" => config.quick_install.to_string(),
+		"nix-indent" => config.nix_format.indent.name().to_string(),
+		"nix-indent-width" => config.nix_format.indent_width.to_string(),
+		"nix-blank-lines" => config.nix_format.max_blank_lines.to_string(),
+		"config-migration" => config.config_migration.to_string(),
+		"preflight-eval" => config.preflight_eval.to_string(),
 		"telemetry-enabled" => config.telemetry.enabled.to_string(),
 		"telemetry-app-starts" => config.telemetry.app_starts.to_string(),
 		"telemetry-activation-outcomes" => config.telemetry.activation_outcomes.to_string(),
@@ -321,10 +399,39 @@ fn inspect(global: &GlobalArgs) -> Result<ExitCode> {
 	} else {
 		None
 	};
-	let files: Vec<_> = selected.as_ref().map(|config| [nixbox_config::Target::NixosSystem, nixbox_config::Target::HomeManager].into_iter().map(|target| {
-		let path = config.managed_file_for(target);
-		json!({ "target": target_name(target), "path": path, "exists": path.exists(), "placement": if path.parent() == Some(root.as_path()) { "root import" } else { "import-tree" }, "available": match target { nixbox_config::Target::NixosSystem => config.home_configuration.is_none(), nixbox_config::Target::HomeManager => config.home_configuration.is_some() || config.native_modules_dir.is_none() || config.home_user.is_some() } })
-	}).collect()).unwrap_or_default();
+	let mut files = Vec::new();
+	if let Some(config) = &selected {
+		for target in [Target::NixosSystem, Target::HomeManager] {
+			let selected = match target {
+				Target::NixosSystem => config.home_configuration.is_none(),
+				Target::HomeManager => {
+					config.home_configuration.is_some()
+						|| config.native_modules_dir.is_none()
+						|| config.home_user.is_some()
+				}
+			};
+			match nixbox_core::configurations::package_file(config, target) {
+				Ok(file) => {
+					let path = file.path();
+					let placement = if config.native_modules_dir.is_none() {
+						"main file"
+					} else if file.is_inline() {
+						"classed module"
+					} else {
+						"legacy module"
+					};
+					files.push(json!({
+						"target": target_name(target),
+						"path": path,
+						"exists": path.exists(),
+						"placement": placement,
+						"available": selected && path.is_file(),
+					}));
+				}
+				Err(error) => diagnostics.push(error.to_string()),
+			}
+		}
+	}
 	let report = json!({ "layout": layout, "root": root, "discovery": discovered, "selected": selected.as_ref().map(Config::identity), "managed_files": files, "diagnostics": diagnostics, "writes": false });
 	if global.json {
 		println!("{}", serde_json::to_string_pretty(&report)?);
@@ -425,6 +532,17 @@ fn parse_close_button(value: &str) -> Result<bool> {
 	}
 }
 
+fn parse_in(key: &str, value: &str, range: std::ops::RangeInclusive<u8>) -> Result<u8> {
+	match value.parse::<u8>() {
+		Ok(number) if range.contains(&number) => Ok(number),
+		_ => bail!(
+			"{key} must be a whole number from {} to {}",
+			range.start(),
+			range.end()
+		),
+	}
+}
+
 fn input_mode_name(mode: InputMode) -> &'static str {
 	match mode {
 		InputMode::Vim => "vim",
@@ -470,6 +588,15 @@ mod tests {
 			InputMode::Normal
 		);
 		assert!(parse_input_mode("emacs").is_err());
+	}
+
+	#[test]
+	fn nix_format_numbers_stay_in_range() {
+		let widths = nixbox_config::NixFormat::INDENT_WIDTHS;
+		assert_eq!(super::parse_in("w", "2", widths.clone()).expect("2"), 2);
+		for value in ["0", "9", "-1", "two", ""] {
+			assert!(super::parse_in("w", value, widths.clone()).is_err());
+		}
 	}
 
 	#[test]

@@ -8,7 +8,7 @@
 	};
 	inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 	inputs.stable-source = {
-		url = "github:SINGH-RAJVEER/nixbox/source-v0.5.5";
+		url = "github:SINGH-RAJVEER/nixbox/source-v0.6.0";
 		flake = false;
 	};
 
@@ -125,6 +125,13 @@
 				system:
 				let
 					pkgs = nixpkgs.legacyPackages.${system};
+					vmTest = upgrade: import ./vm/test.nix {
+						nixboxTui = self.packages.${system}.nixbox-tui-nightly;
+						nixboxCli = self.packages.${system}.nixbox-cli-nightly;
+						nixpkgsFlake = nixpkgs;
+						inherit (pkgs) testers;
+						inherit upgrade;
+					};
 				in
 				{
 					# Tests are separate from installation derivations and reuse compiled dependencies.
@@ -147,12 +154,8 @@
 						overlay = self.overlays.default pkgs { };
 						nightlyVersion = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
 					};
-					cli = import ./vm/test.nix {
-						nixboxTui = self.packages.${system}.nixbox-tui-nightly;
-						nixboxCli = self.packages.${system}.nixbox-cli-nightly;
-						nixpkgsFlake = nixpkgs;
-						inherit (pkgs) testers;
-					};
+					cli = vmTest false;
+					upgrade = vmTest true;
 				}
 			);
 		};

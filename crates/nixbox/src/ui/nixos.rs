@@ -27,7 +27,8 @@ use gpui_kit::{
 use nixbox_config::Target;
 use nixbox_core::options::{NIXOS_HOST, choices};
 use nixbox_core::settings_pages::{
-	PageGroup, SettingsPage, TreeRow, View, curated, documentation, label_for, tree_label,
+	PageGroup, SettingsPage, TreeRow, View, curated, documentation, label_for, page_size,
+	tree_label,
 };
 use nixbox_core::system_options::{Category, lock_note, option_tags, partial_note, value_text};
 use nixbox_nix::options::OptionKind;
@@ -482,7 +483,7 @@ fn overview(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 			.into_iter()
 			.filter(|page| page.group() == group)
 		{
-			let count = app.nixos.page_size(page);
+			let count = page_size(page, &app.nixos.options, &app.nixos.index);
 			let hover = cx.theme().list_hover;
 			column = column.child(
 				h_flex()
@@ -1424,7 +1425,7 @@ fn review_changes(app: &NixboxApp) -> Vec<Change> {
 			let before = app
 				.nixos
 				.editing(path)
-				.and_then(|option| app.nixos_baseline(option))
+				.and_then(|option| app.session.nixos_baseline(option))
 				.map_or_else(|| "unset".to_string(), |value| value.to_nix());
 			let display = option_path_display(path);
 			let (after, nix) = match value {
@@ -1461,8 +1462,7 @@ fn open_review(app: &mut NixboxApp, window: &mut Window, cx: &mut Context<Nixbox
 	let file = app
 		.session
 		.engine
-		.config
-		.settings_file_for(Target::NixosSystem)
+		.integration_file_for(Target::NixosSystem)
 		.display()
 		.to_string();
 	window.open_sheet(cx, move |sheet, _, cx| {

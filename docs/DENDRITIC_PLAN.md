@@ -2,47 +2,27 @@
 
 The implementation supports the layout observed in `~/.config/nixos-dendritic`: a literal `inputs.import-tree ./modules` and flake-parts' classed modules. Discovery lists named NixOS outputs and directly attached Home Manager users. `--host` and `--home-user` select among them; a unique host/user is selected automatically. `nixbox-cli config inspect --json` reports discovery, selected identity, file placement, and diagnostics without writing.
 
-## Generated files
+## Editable classed modules
 
-Conventional configurations retain plain NixOS and Home Manager modules. New dendritic files use the same two package filenames as flake-parts modules under the detected tree:
+NixBox edits the selected target's existing classed module. For an attached Home Manager user, that can be the user's literal module in the host source or an exclusively connected Home Manager class. A standalone output uses its Home Manager class. Package lists and simple option assignments are edited in place. The profile module and Home Manager PATH integration are inline imports in the respective classed modules.
 
-- `<tree>/nixbox/hosts/<hex-host>/nixbox-system-packages.nix` defines a host-specific NixOS classed module and imports it into the selected host module.
-- `<tree>/nixbox/hosts/<hex-host>/users/<hex-user>/nixbox-home-packages.nix` defines a host/user-specific Home Manager classed module and imports it into that host's selected user.
-
-The path components encode UTF-8 names as hexadecimal, and generated class names include the same identity to prevent collisions. The import-tree loads native files without changing the root import expression. Root-level dendritic files created by the first implementation retain their existing placement and explicit imports. Normal startup leaves this placement intact. The explicit migration command can convert plain managed modules and relocate root-level flake-parts files after a preview.
-
-Each classed module holds the existing package markers, flake-package markers, external module imports, and configuration/profile mode wiring. The manifest model and marker parser stay the same. Inputs are captured by the outer flake-parts module, so nested module imports and package expressions need no global `specialArgs` or `extraSpecialArgs` changes.
-
-Native files are loaded by the existing tree. For retained root-level files, NixBox uses an explicit flake-parts imports list beside the tree. Defining a classed module and connecting it to the selected host/user are separate steps, both expressed in the generated file.
-
-Settings and Home Manager profile integration retain their existing separate filenames. When used in a dendritic configuration, they are also rendered as flake-parts modules and attached at the appropriate host/user boundary. This change does not consolidate those existing features into the two package files.
+NixBox resolves the binding again for every operation. Shared modules and multiple contributions to the same target require a unique writable destination. Flake output references use lexical inputs from the enclosing flake-parts module.
 
 ## Detection and safety
 
 Settings has a **Detect dendritic configurations** switch, enabled by default, and the CLI exposes `nixbox-cli config set dendritic-detection true` or `false`. Switching reloads file placement, manifests, and output choices without moving or converting configuration files. Off uses conventional entry files and hides dendritic output choices. Changing the mode requires an idle session with no queued, saved, or staged work. A disabled mode refuses writes and rebuilds inside a detected dendritic tree, preventing conventional imports or fallback activation from targeting the wrong layout. Re-enable detection to manage that tree. The mode is part of saved recovery identity.
 
-`nixbox-nix/src/dendritic.rs` parses the root and import-tree files with `rnix`. Discovery is read-only. Inspection reports each source file, its exported classes, and diagnostics for computed imports. It resolves literal constructor aliases, inline root definitions, extra literal root imports, and constructors containing one host-specific classed reference alongside other modules. It requires one literal tree and a statically connected host or standalone Home Manager classed module. Chained `filter`, `filterNot`, `match`, and `matchNot` predicates are evaluated with Nix against relative paths; the proposed managed path must pass those same predicates before a write. Mapping and arbitrary computed trees are refused. Files and directories beginning with `_` are excluded. Symlinks, escaped trees, excessive depth, reserved module-name collisions, and unsupported root imports fail before automatic edits.
+`nixbox-nix/src/dendritic.rs` parses the root and import-tree files with `rnix`. Discovery is read-only. Inspection reports each source file, its exported classes, and diagnostics for computed imports. It resolves literal constructor aliases, inline root definitions, extra literal root imports, and constructors containing one host-specific classed reference alongside other modules. It requires one literal tree and a statically connected host or standalone Home Manager classed module. Chained `filter`, `filterNot`, `match`, and `matchNot` predicates are evaluated with Nix against relative paths; writes target existing sources accepted by those predicates. Mapping and arbitrary computed trees are refused. Files and directories beginning with `_` are excluded. Symlinks, escaped trees, excessive depth, reserved module-name collisions, and unsupported root imports fail before automatic edits.
 
 The selected output is used for rebuilds, VM builds, options queries, and profile installables. Several hosts may coexist when each has a distinct directly referenced host module. Shared host modules are refused because host-specific attachment cannot be proven. System writes work without selecting among several users; Home Manager writes require that selection. Home Manager profile updates for another account use configuration activation, avoiding the invoking account's local profile.
 
 System updates refresh the configuration's lock file and activate the selected dendritic host or standalone Home Manager output. In VM mode they refresh only the copied configuration and build its VM or standalone activation package without running a host switch.
 
-Sessions and saved recovery state bind to the canonical configuration root, host, and user. Changing that identity requires reloading the engine. Saved work for another identity cannot execute or be overwritten by a new session; select its original target or explicitly discard it. A queue belongs to one identity, with both NixOS and Home Manager scopes allowed. Mixed-host queues remain unsupported. Standalone `homeConfigurations` outputs using `inputs.home-manager.lib.homeManagerConfiguration` and a classed Home Manager module are selectable with `--home-configuration`. Their files live under `<tree>/nixbox/homes/<hex-output>/`, and activation uses that output rather than an attached NixOS user. Legacy saved work without a target identity must be finished or discarded before dendritic use.
+Sessions and saved recovery state bind to the canonical configuration root, host, and user. Changing that identity requires reloading the engine. Saved work for another identity cannot execute or be overwritten by a new session; select its original target or explicitly discard it. A queue belongs to one identity, with both NixOS and Home Manager scopes allowed. Mixed-host queues remain unsupported. Standalone `homeConfigurations` outputs using `inputs.home-manager.lib.homeManagerConfiguration` and a classed Home Manager module are selectable with `--home-configuration`. NixBox edits their existing classed modules, and activation uses the standalone output. Legacy saved work without a target identity must be finished or discarded before dendritic use.
 
-For `flake-file` configurations, NixBox stores its input declarations in `<tree>/nixbox/inputs.nix` and runs the configured `write-flake` app from the configuration root. Generation failure restores that source, `flake.nix`, and `flake.lock`. Existing input names are reused, and inputs declared by the user remain user-owned. Hand-maintained flakes retain direct root-input editing. External NixOS/Home Manager module imports belong to their matching nested class; arbitrary `flakeModules.*` installation remains a separate feature.
+For hand-maintained flakes, input declarations go in the existing root flake. If flake-file generates the flake, NixBox looks for one existing literal `flake-file.inputs` set in the import tree. It edits that set and runs the configured `write-flake` app. Generation failure restores the source, `flake.nix`, and `flake.lock`. Existing input aliases are reused.
 
-A generated module and its root import are prepared and syntax-checked before writing. The writer checks for stale contents and restores the module when the root write fails. Engine operations restore their recorded configuration files and in-memory manifests on an error in dendritic mode. Rebuild failures retain the written configuration, matching existing activation semantics.
-
-Existing conventional modules require explicit conversion:
-
-```sh
-nixbox-cli --host workstation --home-user alice config migrate-dendritic --dry-run --json
-nixbox-cli --host workstation --home-user alice config migrate-dendritic --yes
-nixbox-cli --host workstation --home-user alice config migrate-dendritic --relocate --dry-run --json
-nixbox-cli --host workstation --home-user alice config migrate-dendritic --relocate --yes
-```
-
-The preview includes exact before/after contents. Apply holds the configuration writer lock and makes newly created modules visible to Git-backed flakes. Conversion creates native modules, merges recognised legacy `*-flakes.nix` outputs, removes literal old imports, and deletes the old owned files. Custom configuration-mode declarations go into an editable `nixbox-*-custom.nix` feature module. Relative paths are rebased to preserve their meaning. Exact generated profile modules are supported; custom profile boilerplate, custom legacy flake files, interpolated paths, shared imports, and destination collisions require manual extraction first. A changed file or symlink invalidates the preview. Apply validates every result before writing and rolls back files already changed if a write fails. No rebuild or profile activation runs during migration.
+Preview adoption of legacy managed modules with `nixbox-cli config migrate-dendritic --dry-run --json`, using host and user flags if needed. Apply with `--yes`. The preview shows the existing sources that will change and the old generated files that will be removed. NixBox folds recognized package, flake, option and profile wiring into the selected module. Old flake-file input declarations fold into the existing input set. Modified generated modules, custom modules, unsupported imports and conflicts need manual placement first. An invalid or stale preview leaves the source unchanged. Applying a preview does not activate the configuration.
 
 ## Existing packages
 
@@ -53,9 +33,9 @@ Dedicated package lines in exclusively connected source modules can be migrated 
 ## Disposable VM workflow
 
 ```sh
-just vm-dendritic-seed ~/.config/nixos-dendritic
-just vm-dendritic-cli --target nixos install hello --no-rebuild --yes
-just vm-dendritic-cli --target home-manager install cowsay --no-rebuild --yes
+bash vm/dendritic.sh seed ~/.config/nixos-dendritic
+devenv shell -- bash vm/dendritic.sh cli --target nixos install hello --no-rebuild --yes
+devenv shell -- bash vm/dendritic.sh cli --target home-manager install cowsay --no-rebuild --yes
 just vm-dendritic-build
 just vm-dendritic
 ```

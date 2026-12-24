@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Op;
 
+pub mod diff;
 mod message;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +121,14 @@ impl Drop for JournalLock {
 	}
 }
 
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+	pub repository: Option<Repository>,
+	pub origin: Option<String>,
+	pub suggestion: String,
+	pub review: Result<Option<Review>, String>,
+}
+
 /// Each instance controls exactly one canonical config directory.
 pub struct Vcs {
 	root: PathBuf,
@@ -127,6 +136,28 @@ pub struct Vcs {
 }
 
 impl Vcs {
+	/// Preserve repository details even if the diff cannot be reviewed.
+	pub fn snapshot(&self, message: Option<&str>) -> Result<Snapshot> {
+		let repository = self.detect()?;
+		let suggestion = self.suggested_message()?;
+		let (origin, review) = if repository.is_some() {
+			(
+				self.origin()?,
+				self.review(message)
+					.map(Some)
+					.map_err(|error| format!("{error:#}")),
+			)
+		} else {
+			(None, Ok(None))
+		};
+		Ok(Snapshot {
+			repository,
+			origin,
+			suggestion,
+			review,
+		})
+	}
+
 	pub fn new(config: &Config) -> Result<Self> {
 		Self::for_root(config.config_root())
 	}
@@ -900,8 +931,12 @@ pub(crate) fn operation_files(config: &Config) -> BTreeMap<PathBuf, Option<Vec<u
 		files.extend([
 			config.main_file_for(scope),
 			config.managed_file_for(scope),
+			config.legacy_managed_file_for(scope),
 			config.legacy_flake_manifest_for(scope),
 			config.settings_file_for(scope),
+			config.legacy_settings_file_for(scope),
+			config.profile_module_for(scope),
+			config.overrides_file_for(scope),
 		]);
 	}
 	files
@@ -957,6 +992,27 @@ impl AppliedJournal {
 		journal.entries.extend(message::entries(op, &changed_files));
 		self.vcs.write_journal(&journal)
 	}
+}
+
+/// How many operations the pending journal holds, so an undo can drop the
+/// ones recorded after this point. Zero without a repository.
+pub(crate) fn journal_len(config: &Config) -> usize {
+	Vcs::new(config)
+		.and_then(|vcs| vcs.read_journal())
+		.map_or(0, |journal| journal.entries.len())
+}
+
+/// Drops the journal entries recorded after `len`, after their files were
+/// put back, so the next commit message does not describe undone work.
+pub(crate) fn truncate_journal(config: &Config, len: usize) -> Result<()> {
+	let vcs = Vcs::new(config)?;
+	let _lock = vcs.lock()?;
+	let mut journal = vcs.read_journal()?;
+	if journal.entries.len() > len {
+		journal.entries.truncate(len);
+		vcs.write_journal(&journal)?;
+	}
+	Ok(())
 }
 
 // Resolve existing ancestors too, so deleted files and symlinked directories
@@ -1512,11 +1568,11 @@ mod tests {
 	}
 
 	#[test]
-	fn engine_first_install_creates_missing_root_and_records_journal() {
+	fn engine_first_install_records_journal() {
 		let dir = crate::tests::temp_dir("vcs-first-install");
 		let config = dir.config();
 		let root = config.config_root();
-		fs::remove_dir(&root).unwrap();
+		crate::tests::main_files(&config);
 		let mut engine =
 			Engine::from_parts(config, Manifest::default(), Manifest::default(), Vec::new());
 		engine
@@ -1622,6 +1678,7 @@ mod tests {
 	fn engine_journals_early_return_success_and_not_failure() {
 		let dir = crate::tests::temp_dir("vcs-apply");
 		let config = dir.config();
+		crate::tests::main_files(&config);
 		let vcs = Vcs::new(&config).unwrap();
 		let mut engine =
 			Engine::from_parts(config, Manifest::default(), Manifest::default(), Vec::new());
@@ -1729,6 +1786,7 @@ mod tests {
 	fn journal_write_failure_warns_after_apply_and_releases_guard() {
 		let dir = crate::tests::temp_dir("vcs-write-failure");
 		let config = dir.config();
+		crate::tests::main_files(&config);
 		let vcs = Vcs::new(&config).unwrap();
 		fs::create_dir_all(vcs.journal_path.parent().unwrap()).unwrap();
 		let temporary = vcs.journal_path.with_extension("tmp");
@@ -1830,6 +1888,8 @@ mod tests {
 		fs::write(temp.vcs.root.join("home.nix"), "{ imports = []; }\n").unwrap();
 		let mut config = temp._dir.config();
 		config.config_dir = Some(temp.vcs.root.clone());
+		config.home_manager_main_file = Some(temp.vcs.root.join("home.nix"));
+		config.nixos_main_file = Some(temp.vcs.root.join("configuration.nix"));
 		// The test helper's environment override takes precedence over config_dir.
 		unsafe { std::env::set_var("NIXBOX_CONFIG_DIR", &temp.vcs.root) };
 		let vcs = Vcs::new(&config).unwrap();

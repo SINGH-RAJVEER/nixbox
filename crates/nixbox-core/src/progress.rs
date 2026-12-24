@@ -401,6 +401,24 @@ impl BuildProgress {
 			})
 	}
 
+	/// Ends the download step once every path nix expects is fetched. Nix
+	/// keeps its CopyPaths activity open until realisation ends, so waiting
+	/// for it would leave downloads running for as long as the builds do.
+	fn settle_downloads(&mut self) {
+		let downloads = self.downloads();
+		let fetching = self.activities.values().any(|tracked| {
+			tracked.active && matches!(tracked.activity, Activity::CopyPath | Activity::Substitute)
+		});
+		if downloads.expected > 0
+			&& downloads.done >= downloads.expected
+			&& downloads.running == 0
+			&& downloads.failed == 0
+			&& !fetching
+		{
+			self.end(StepKind::Download, StepState::Succeeded);
+		}
+	}
+
 	fn begin_activation(&mut self) {
 		for kind in [
 			StepKind::Prepare,
@@ -511,6 +529,10 @@ impl BuildProgress {
 				let step = match activity {
 					Activity::Builds => StepKind::Build,
 					Activity::CopyPaths => StepKind::Download,
+					Activity::CopyPath | Activity::Substitute => {
+						self.settle_downloads();
+						return;
+					}
 					_ => return,
 				};
 				let busy = self
@@ -563,6 +585,9 @@ impl BuildProgress {
 				};
 				if tracked.count.expected > tracked.count.done {
 					self.begin(step);
+				}
+				if step == StepKind::Download {
+					self.settle_downloads();
 				}
 			}
 			Report::SetExpected => {
@@ -817,6 +842,34 @@ mod tests {
 		progress.finish(Outcome::Failed);
 		assert_eq!(progress.failed_step(), Some(StepKind::Build));
 		assert_eq!(progress.state(StepKind::Activate), StepState::Skipped);
+	}
+
+	#[test]
+	fn downloads_end_once_every_expected_path_is_fetched() {
+		let mut progress = running();
+		feed(
+			&mut progress,
+			r#"@nix {"action":"start","id":1,"level":0,"parent":0,"text":"","type":103}
+@nix {"action":"start","id":2,"level":0,"parent":0,"text":"","type":104}
+@nix {"action":"result","fields":[0,1,0,0],"id":1,"type":105}
+@nix {"action":"start","fields":["/nix/store/z91qddwj7wi5cy096nqchdfy7a83gpjs-hello-1.0","https://cache.nixos.org","/nix/store/z91qddwj7wi5cy096nqchdfy7a83gpjs-hello-1.0"],"id":3,"level":4,"parent":0,"text":"copying path '/nix/store/z91qddwj7wi5cy096nqchdfy7a83gpjs-hello-1.0' from 'https://cache.nixos.org'","type":100}
+@nix {"action":"result","fields":[0,1,1,0],"id":1,"type":105}
+@nix {"action":"result","fields":[1,1,0,0],"id":1,"type":105}"#,
+		);
+		// The path itself is still being copied in.
+		assert_eq!(progress.state(StepKind::Download), StepState::Running);
+
+		feed(&mut progress, r#"@nix {"action":"stop","id":3}"#);
+		// Nix's CopyPaths activity is still open, but nothing is left to fetch.
+		assert_eq!(progress.state(StepKind::Download), StepState::Succeeded);
+		assert!(progress.step(StepKind::Download).unwrap().ended.is_some());
+
+		// More work coming back reopens it.
+		feed(
+			&mut progress,
+			r#"@nix {"action":"result","fields":[1,2,0,0],"id":1,"type":105}"#,
+		);
+		assert_eq!(progress.state(StepKind::Download), StepState::Running);
 	}
 
 	#[test]

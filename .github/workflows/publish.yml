@@ -21,6 +21,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  vm:
+    name: NixOS upgrade and CLI
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Enable KVM for Nix builders
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+            max-jobs = 1
+      - name: Boot the guest and exercise the packaged binaries
+        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.{upgrade,cli}
+
   prepare:
     name: Select release channel
     runs-on: ubuntu-latest
@@ -30,8 +49,8 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       display_version: ${{ steps.version.outputs.display_version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Select version
         id: version
         env:
@@ -62,9 +81,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Test release versioning
         run: uv run --no-project python -m unittest discover -s scripts -p 'test_*.py'
       - name: Apply release version
@@ -84,7 +103,7 @@ jobs:
       - name: Install test tools
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,jj-cli@0.45.1
+          tool: cargo-nextest,jj-cli@0.48.0
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -150,9 +169,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
@@ -191,9 +210,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
@@ -201,7 +220,7 @@ jobs:
         run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
 
       - name: Install Nix
-        uses: cachix/install-nix-action@3c6342b75005b9cc7c7d4069c3e9179247c89012 # v31
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: Check package build limits
         run: nix build --no-link --print-build-logs --max-jobs 1 --cores 2 .#checks.x86_64-linux.build-jobs .#checks.x86_64-linux.release-channels
@@ -226,17 +245,17 @@ jobs:
     env:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
       - name: Install Nix
-        uses: cachix/install-nix-action@3c6342b75005b9cc7c7d4069c3e9179247c89012 # v31
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Use the NixBox binary cache
-        uses: cachix/cachix-action@v16
+        uses: cachix/cachix-action@v18
         with:
           name: nixbox
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -275,9 +294,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}

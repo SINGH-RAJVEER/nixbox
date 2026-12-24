@@ -4,11 +4,7 @@
 
 NixBox expects a flake-based configuration and a working `nix` command. By default it treats `~/.config/nixos` as the configuration root, reads `flake.nix` and `flake.lock` there, uses `home.nix` for Home Manager, and prefers a local `configuration.nix` for NixOS. If the configuration root is elsewhere, choose it in GUI Settings, run `nixbox-cli config set config-dir <path>`, or set `NIXBOX_CONFIG_DIR`, which overrides the saved location.
 
-The flake browser calls the GitHub API through `gh`. Run this once before using that tab:
-
-```sh
-gh auth login
-```
+The flake browser calls the GitHub API through `gh`. If you are not signed in, the Flakes tab offers to do it: press `Enter`, then enter the code it shows in your browser. See [Signing in](FLAKE_BROWSER.md#signing-in).
 
 NixOS changes run through `sudo nixos-rebuild switch`, so the active terminal must be able to complete the sudo prompt.
 
@@ -25,14 +21,14 @@ nixbox
 At startup NixBox performs the following work:
 
 1. Loads `~/.config/nixbox/settings.json`, or creates default settings in memory if the file does not exist.
-2. Loads the Home Manager and NixOS generated package modules if they exist.
-3. Scans the configured Home Manager and NixOS entry files for package declarations outside NixBox's generated files.
+2. Moves packages and options from the generated modules of earlier releases into the entry files, if any are left.
+3. Reads the packages in the Home Manager and NixOS entry files' package lists, and scans the files for package declarations elsewhere.
 4. Restores queued operations or an interrupted rebuild from `~/.config/nixbox/state.json`.
 5. Loads the cached package catalog or starts a catalog build for the nixpkgs revision in the configuration's `flake.lock`.
 
 ## Tabs
 
-The always-visible tabs are `nixpkgs`, `Flakes`, `Installed`, `NixOS`, and `VCS`. The `Building` tab appears after a rebuild starts or when build output exists. The `Queue` tab appears while operations are waiting.
+The always-visible tabs are `nixpkgs`, `Flakes`, `Installed`, `NixOS`, and `VCS`. The `Building` tab appears after a rebuild starts, when build output exists, or while [quick installs](QUICK_INSTALL.md) wait for a sync. The `Queue` tab appears while operations are waiting.
 
 Use `Tab` and `Shift-Tab` to move between visible tabs. Selection wraps at the first and last row.
 
@@ -40,7 +36,7 @@ Use `Tab` and `Shift-Tab` to move between visible tabs. Selection wraps at the f
 
 The nixpkgs tab searches package attributes, package names, and descriptions. Input waits 180 ms after the last edit before searching. NixBox shows at most 200 results and marks packages that are already present in either generated manifests or the scanned configuration files.
 
-Press `Enter` on a result to install it for the target selected in settings. If the package is already managed or queued for that target, NixBox does not add another operation. Before accepting an install, NixBox checks that the catalog still matches the target configuration's locked nixpkgs revision.
+Press `Enter` on a result to install it for the target selected in settings. If the package is already managed or queued for that target, NixBox does not add another operation. Before accepting an install, NixBox checks that the catalog still matches the target configuration's locked nixpkgs revision. In a flake configuration it also checks the package against the target's nixpkgs settings. A package that would be refused, or that failed a rebuild before on the same nixpkgs revision, opens a **Before installing** popup: `f` applies the suggested setting with the install, `i` installs anyway, and `Esc` cancels.
 
 ### Flakes
 
@@ -54,7 +50,7 @@ The Installed tab combines packages from four sources: NixBox's Home Manager man
 
 Press `Delete` in Vim Normal mode on a NixBox-managed package to queue removal. `d` belongs to the filter editor, where `dd` clears the filter. NixBox will not remove an external package directly. Press `m` to migrate one external package or `M` to queue every migratable external package. Press `o` to migrate the selected external package to the other target instead: a font declared in `home.packages` moves into NixBox's NixOS manifest, and a package from `environment.systemPackages` moves into its Home Manager manifest. The footer names the destination while a migratable external package is selected. Declarations in same-line lists and complex expressions remain visible but cannot be migrated automatically.
 
-Between the managed and external packages, a Flakes section lists every flake package and module in the configuration. That covers outputs NixBox wired into `nixbox-home-packages.nix` or `nixbox-system-packages.nix`, and flake packages you declared yourself, such as `inputs.zen-browser.packages.${pkgs.stdenv.hostPlatform.system}.default` in `home.packages`. Each row shows `input#package` (or `input.<module path>` for a module), the scope, and the `github:` repository the input points at. Rows you declared yourself also name the list they sit in. A package that NixBox manages and you also declare yourself appears once. Existing separate flake-output files are merged into the package files automatically on startup, with their imports updated and the obsolete files removed. See [upgrading existing configurations](MANAGED_FILES.md#upgrading-existing-configurations).
+Between the managed and external packages, a Flakes section lists every flake package and module in the configuration. That covers outputs NixBox wired into your entry files, and flake packages you declared yourself, such as `inputs.zen-browser.packages.${pkgs.stdenv.hostPlatform.system}.default` in `home.packages`. Each row shows `input#package` (or `input.<module path>` for a module), the scope, and the `github:` repository the input points at. Rows you declared yourself also name the list they sit in. A package that NixBox manages and you also declare yourself appears once. Existing separate flake-output files are merged into the package files automatically on startup, with their imports updated and the obsolete files removed. See [upgrading existing configurations](MANAGED_FILES.md#upgrading-existing-configurations).
 
 Press `m` on a hand-declared flake package to move it into NixBox's generated flake module. `M` includes eligible flake packages in its migrate-all queue. The GUI shows a Migrate button on eligible rows. The existing root flake input remains in place. Migration requires a dedicated line in `home.packages` or `environment.systemPackages`, a dynamic `pkgs.system` or `pkgs.stdenv.hostPlatform.system` selector, and a `github:` input that NixBox can identify. Other package options, literal-system selectors, inline declarations, non-GitHub inputs, and hand-declared module imports need manual changes. Press `Delete` in Vim Normal mode on a flake row to remove it. NixBox deletes the line from whichever file declares it, NixBox's flake module or your own entry file, and then removes the flake's input from `flake.nix` only if nothing references it any more. Removing `llm-agents#chatgpt` while `llm-agents#claude-code` is still listed keeps the `llm-agents` input, and removing the last one drops it.
 
@@ -102,11 +98,11 @@ The tab never changes the install target. A finished rebuild invalidates the sch
 
 ### Building
 
-The Building tab shows stdout and stderr from the active rebuild. NixBox retains the latest 1,000 lines in memory. Press `u`, when no rebuild is running, to update every flake input and rebuild the system: NixOS, then a standalone Home Manager configuration if the flake has one. See [Updating the system](CLI.md#updating-the-system). Press `c` to cancel the active process group. Cancellation sends `SIGTERM`, waits up to three seconds, and then sends `SIGKILL` if the process has not exited.
+The Building tab shows stdout and stderr from the active rebuild or quick install. NixBox retains the latest 1,000 lines in memory. Press `u`, when no rebuild is running, to update every flake input and rebuild the system: NixOS, then a standalone Home Manager configuration if the flake has one. See [Updating the system](CLI.md#updating-the-system). When [quick install](QUICK_INSTALL.md) has left changes waiting for a rebuild, the tab is labelled `(unsynced)` and `s` runs Sync system, rebuilding each unsynced target. Press `c` to cancel the active process group. Cancellation sends `SIGTERM`, waits up to three seconds, and then sends `SIGKILL` if the process has not exited. After a rebuild failure NixBox recognises, the tab lists numbered [recovery actions](REBUILD_FAILURES.md) below the log; press `1` to `9` to apply one.
 
 ### Queue
 
-The Queue tab is read-only. Operations are grouped by target because Home Manager and NixOS may need different rebuild commands. NixBox applies every queued operation for the target at the front of the queue, writes the resulting files, and starts one rebuild for that batch. Work for the other target waits until the current rebuild finishes successfully or fails. Cancelling a rebuild pauses the remaining queue.
+The Queue tab lists waiting operations. Operations are grouped by target because Home Manager and NixOS may need different rebuild commands. NixBox applies every queued operation for the target at the front of the queue, writes the resulting files, and starts one rebuild for that batch. Work for the other target waits until the current rebuild ends. Cancelling a rebuild pauses the remaining queue. So does a failed rebuild that offers [recovery actions](REBUILD_FAILURES.md), so a fix can run first. The queue continues after a recovery action's rebuild succeeds, straight after Undo, or when another operation is queued. Press `a` in the Queue tab to apply a paused queue now.
 
 ## Input modes
 
@@ -164,6 +160,9 @@ The settings UI changes these values:
 - `Channel` selects `nixpkgs-26.05` or `nixpkgs-unstable` for live-search fallback.
 - `Usage data` has a master switch, independent options for app starts and rebuild outcomes, and an offline example. Fresh installs count app starts by default. Rebuild outcomes require enabling their option. Choose Off to stop all collection. During a repository operation, Ctrl-S opens this page directly.
 - `Shortcuts` opens a read-only list of the terminal key bindings, grouped by tab and limited to the current input mode. `Up` and `Down` scroll it; `Esc` returns to the settings menu.
+- `Quick install` turns [quick install](QUICK_INSTALL.md) on or off with `Enter`. It is on by default: package changes go to your profile with `nix profile` and into the configuration, and the rebuild waits for Sync system.
+- `Migration` turns configuration migration on or off with `Enter`. With it on, `Preview` opens the tree. Review it, choose **Verify preview**, then **Migrate and rebuild** for the selected install target.
+- `Nix indent` selects tabs or 2, 4, or 8 spaces for generated Nix code, including new profile and Home Manager PATH imports. Other widths and the blank-line limit are set with `nixbox-cli config`.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.
 
@@ -181,7 +180,7 @@ Each control shows its key, or the reason it cannot run: queued operations or a 
 
 Press `p` to push. Enter an explicit Git branch or JJ bookmark, press `Enter`, and confirm with `y`. For JJ, `Ctrl-B` enables creating or fast-forwarding the `nixbox` bookmark to the last nonempty committed change and fills in the name `nixbox`, the only name it may push. Divergent history is refused, and push never force-pushes.
 
-When no origin exists and the configuration is the repository root, the GitHub remote controls appear. Press `h`, enter an explicit `OWNER/NAME`, toggle visibility with `Ctrl-V` (private each time the form opens), press `Enter`, and confirm with `y` to create the repository with `gh` and add it as origin. This never commits or pushes. Authenticate with `gh auth login` beforehand.
+When no origin exists and the configuration is the repository root, the GitHub remote controls appear. Press `h`, enter an explicit `OWNER/NAME`, toggle visibility with `Ctrl-V` (private each time the form opens), press `Enter`, and confirm with `y` to create the repository with `gh` and add it as origin. This never commits or pushes. Sign in to GitHub beforehand, from the Flakes tab or with `gh auth login`.
 
 `n` or `Esc` cancels a confirmation. `Esc` closes a form; with no form open it quits, like other tabs. `Tab` and `Shift-Tab` switch tabs and keep the current form and message. Repository subprocesses run on a worker and every action ends with a fresh review. While one runs, the result line shows a spinner, and tab navigation, controls, and exit keys wait for completion, so the TUI cannot start a conflicting configuration change. Operations do not have a cancellation or timeout control. Within VCS, `Ctrl-S` does not open settings.
 
@@ -191,4 +190,4 @@ Git commits in an ancestor repository are limited to the configuration scope; un
 
 `Ctrl-C` requests a clean TUI exit, except while a repository operation is busy. `Esc` exits when it is not first consumed to leave an input, settings, or repository submode. NixBox aborts package-search, flake-search, flake-detail, and catalog tasks during a normal exit.
 
-Queue state is written before rebuilds and after queue changes. If the process exits while a rebuild is active, the next launch repeats the rebuild because the generated files already contain the requested change. If the previous rebuild failed, its error remains in the status line until a later successful build clears it.
+Queue state is written before rebuilds and after queue changes. If the process exits while a rebuild is active, the next launch repeats the rebuild because the entry files already contain the requested change. If the previous rebuild failed, its error remains in the status line until a later successful build clears it.

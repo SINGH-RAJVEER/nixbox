@@ -1,18 +1,23 @@
 # Upgrade old layouts and exercise the installed application inside the guest.
 
-import re
+import json
 import shlex
+
+start_all()
+machine.wait_for_unit("multi-user.target")
 
 UPGRADE_ROOT = "/home/tester/nixbox-upgrade"
 UPGRADE_SETTINGS = "/home/tester/nixbox-upgrade-settings"
 UPGRADE_REPO = "example/nixbox-upgrade-fixture"
 
 
-def upgrade(args: str) -> str:
+def upgrade(args: str, expect_failure: bool = False) -> str:
 	command = (
 		f"env NIXBOX_CONFIG_DIR={UPGRADE_ROOT} XDG_CONFIG_HOME={UPGRADE_SETTINGS} "
 		f"nixbox-cli {args}"
 	)
+	if expect_failure:
+		return machine.fail("su -l tester -c " + shlex.quote(command + " 2>&1"), timeout=600)
 	return machine.succeed("su -l tester -c " + shlex.quote(command), timeout=600)
 
 
@@ -145,46 +150,77 @@ with subtest("seed previous-version Home Manager and NixOS files with a local fl
 	upgrade_input_text = upgrade_read("flake.nix")
 	upgrade_lock_text = upgrade_read("flake.lock")
 
-with subtest("opening the application upgrades both targets and deletes obsolete files"):
+with subtest("an external import blocks deletion before evaluation"):
+	original_home = upgrade_read("home.nix")
+	original_packages = upgrade_read("nixbox-home-packages.nix")
+	upgrade_write("../shared.nix", "{ imports = [ ./nixbox-upgrade/nixbox-home-packages.nix ]; }")
+	upgrade_write("home.nix", original_home.replace("./nixbox-home-packages.nix", "../shared.nix"))
+	failure = upgrade("list --all", expect_failure=True)
+	assert "shared.nix" in failure, failure
+	assert upgrade_read("nixbox-home-packages.nix") == original_packages
+	assert "../shared.nix" in upgrade_read("home.nix")
+	machine.succeed("rm /home/tester/shared.nix")
+
+with subtest("a package absent from the original evaluation blocks both upgrades"):
+	without_git = original_home.replace("./nixbox-home-packages.nix", "")
+	upgrade_write("home.nix", without_git)
+	failure = upgrade("list --all", expect_failure=True)
+	assert "different packages" in failure, failure
+	assert upgrade_read("home.nix") == without_git + "\n"
+	assert upgrade_read("nixbox-home-packages.nix") == original_packages
+	machine.succeed(f"test -f {UPGRADE_ROOT}/nixbox-system-packages.nix")
+	upgrade_write("home.nix", original_home)
+
+with subtest("a verified preview leaves the legacy files in place"):
+	preview = json.loads(upgrade("--target home-manager config migrate --dry-run --verify --json"))
+	assert preview["verification"]["identical"], preview
+	assert upgrade_read("nixbox-home-packages.nix") == original_packages
+
+with subtest("opening the application folds the old modules into the main files"):
 	upgrade("list --all")
 	for home in [True, False]:
 		tag = "home" if home else "system"
 		machine.fail(f"test -e {UPGRADE_ROOT}/nixbox-{tag}-flakes.nix")
-		combined = upgrade_read(f"nixbox-{tag}-packages.nix")
-		assert "pkgs.git" in combined and "inputs.fixture.packages." in combined, combined
-		assert f"# github:{UPGRADE_REPO}" in combined, combined
+		machine.fail(f"test -e {UPGRADE_ROOT}/nixbox-{tag}-packages.nix")
 		entry = upgrade_read("home.nix" if home else "configuration.nix")
-		assert "-flakes.nix" not in entry, entry
-		assert entry.count(f"nixbox-{tag}-packages.nix") == 1, entry
+		assert f"nixbox-{tag}-" not in entry, entry
+		assert "pkgs.git" in entry and "inputs.fixture.packages." in entry, entry
+		if home:
+			assert "home = {" in entry and "packages = lib.mkBefore [" in entry, entry
+		assert f"inputs.fixture.{'homeModules' if home else 'nixosModules'}.default # github:{UPGRADE_REPO}" in entry, entry
 		upgrade_packages_present(home)
 	assert upgrade_read("flake.nix") == upgrade_input_text
 	assert upgrade_read("flake.lock") == upgrade_lock_text
-	upgrade_files = ["home.nix", "configuration.nix", "nixbox-home-packages.nix", "nixbox-system-packages.nix"]
+	upgrade_files = ["home.nix", "configuration.nix"]
 	upgrade_snapshot = {name: upgrade_read(name) for name in upgrade_files}
 	upgrade("list --all")
 	assert {name: upgrade_read(name) for name in upgrade_files} == upgrade_snapshot
 
-with subtest("package and flake operations preserve each other after upgrading"):
+with subtest("package and flake operations preserve each other and hand edits"):
 	for home in [True, False]:
 		target = "home-manager" if home else "nixos"
 		scope = "home-manager" if home else "nixos-system"
-		tag = "home" if home else "system"
+		main = "home.nix" if home else "configuration.nix"
+		upgrade_write(main, upgrade_read(main).replace("pkgs.git", "pkgs.git # kept by hand", 1))
 		upgrade(f"--target {target} install bash --no-rebuild --yes")
 		upgrade_queue({"InstallFlakePackage": {"repo": UPGRADE_REPO, "package": "extra", "scope": scope}})
-		text = upgrade_read(f"nixbox-{tag}-packages.nix")
+		text = upgrade_read(main)
 		assert "pkgs.bash" in text and ".extra # github:" in text, text
 		upgrade(f"--target {target} remove bash --no-rebuild --yes")
-		text = upgrade_read(f"nixbox-{tag}-packages.nix")
+		text = upgrade_read(main)
 		assert "pkgs.bash" not in text and ".extra # github:" in text, text
 		upgrade_queue({"UninstallFlakeOutput": {"input": "fixture", "output": {"Package": "extra"}, "scope": scope}})
-		text = upgrade_read(f"nixbox-{tag}-packages.nix")
-		assert ".extra # github:" not in text and "pkgs.git" in text, text
+		text = upgrade_read(main)
+		assert ".extra # github:" not in text and "pkgs.git # kept by hand" in text, text
 		upgrade_packages_present(home)
 
 with subtest("real profile builds install both package sources inside the guest"):
 	for home in [True, False]:
 		target = "home-manager" if home else "nixos"
+		tag = "home" if home else "system"
 		upgrade(f"--target {target} profile setup --no-rebuild --yes")
+		main = upgrade_read("home.nix" if home else "configuration.nix")
+		assert "nixbox.packages = [" in main and "/* nixbox:profile */" in main, main
 		upgrade_packages_present(home, profile=True)
 		# These run the actual profile build and switch its generation.
 		upgrade(f"--target {target} remove git --yes")
@@ -193,31 +229,12 @@ with subtest("real profile builds install both package sources inside the guest"
 		machine.succeed(f"{profile}/bin/git --version")
 		machine.succeed(f"{profile}/bin/ls --version")
 
-with subtest("an upgrade preserves existing profile mode and its installed generation"):
-	upgrade_profiles = machine.succeed("readlink -f /home/tester/.local/state/nix/profiles/nixbox /nix/var/nix/profiles/nixbox")
-	for home in [True, False]:
-		tag = "home" if home else "system"
-		name = f"nixbox-{tag}-packages.nix"
-		text = upgrade_read(name)
-		text = re.sub(r"\timports = \[\n.*?\t\];\n", "", text, flags=re.S)
-		text = re.sub(r"^[ \t]*# nixbox:flake-packages:start\n.*?^[ \t]*# nixbox:flake-packages:end\n", "", text, flags=re.S | re.M)
-		upgrade_write(name, text)
-		upgrade_write(f"nixbox-{tag}-flakes.nix", upgrade_legacy(home, profile=True))
-		main = "home.nix" if home else "configuration.nix"
-		upgrade_write(main, upgrade_read(main).replace("imports = [", f"imports = [ ./nixbox-{tag}-flakes.nix", 1))
-		upgrade_packages_present(home, profile=True)
-	upgrade("list --all")
-	for home in [True, False]:
-		tag = "home" if home else "system"
-		assert "# nixbox:mode profile" in upgrade_read(f"nixbox-{tag}-packages.nix")
-		machine.fail(f"test -e {UPGRADE_ROOT}/nixbox-{tag}-flakes.nix")
-		upgrade_packages_present(home, profile=True)
-	assert machine.succeed("readlink -f /home/tester/.local/state/nix/profiles/nixbox /nix/var/nix/profiles/nixbox") == upgrade_profiles
-
-with subtest("profile teardown retains the merged packages and modules"):
+with subtest("profile teardown moves the packages back"):
 	for home in [True, False]:
 		target = "home-manager" if home else "nixos"
 		tag = "home" if home else "system"
 		upgrade(f"--target {target} profile teardown --no-rebuild --yes")
-		assert "# nixbox:mode profile" not in upgrade_read(f"nixbox-{tag}-packages.nix")
+		main = upgrade_read("home.nix" if home else "configuration.nix")
+		assert "nixbox.packages" not in main and f"nixbox-{tag}-" not in main and "/* nixbox:profile */" not in main, main
+		machine.fail(f"test -e {UPGRADE_ROOT}/nixbox-{tag}-profile.nix")
 		upgrade_packages_present(home)

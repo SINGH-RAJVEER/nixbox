@@ -38,7 +38,7 @@ impl Engine {
 					.plan_remove_packages(*from == Target::HomeManager, names)?
 					.0
 			}
-			Op::Uninstall { name, .. } => {
+			Op::Uninstall { name, .. } if !self.is_tracked(name, op.scope()) => {
 				layout
 					.plan_remove_packages(home, std::slice::from_ref(name))?
 					.0
@@ -91,20 +91,22 @@ impl Engine {
 					|| entry.input != *input
 					|| entry.output != FlakeOutput::Package(package.clone())
 			});
+			SourceEdit::apply_all(&edits)?;
 			self.apply_flake_output(
 				&repo,
 				&FlakeOutput::Package(package.clone()),
 				scope,
 				reporter,
 			)?;
-			SourceEdit::apply_all(&edits)?;
 			self.refresh_externals();
 			return Ok(true);
 		}
 		let (names, from, remove) = match op {
 			Op::Migrate { names, .. } => (names.clone(), scope, false),
 			Op::MigrateAcross { names, from, .. } => (names.clone(), *from, false),
-			Op::Uninstall { name, .. } => (vec![name.clone()], scope, true),
+			Op::Uninstall { name, .. } if !self.is_tracked(name, scope) => {
+				(vec![name.clone()], scope, true)
+			}
 			_ => return Ok(false),
 		};
 		ensure!(
@@ -125,8 +127,8 @@ impl Engine {
 				self.manifest_for_mut(scope).add(name);
 			}
 		}
-		self.write_manifest(scope)?;
 		SourceEdit::apply_all(&edits)?;
+		self.write_manifest(scope)?;
 		reporter.info(format!(
 			"{} {} package declaration(s) for the selected configuration.",
 			if remove { "Removed" } else { "Migrated" },
