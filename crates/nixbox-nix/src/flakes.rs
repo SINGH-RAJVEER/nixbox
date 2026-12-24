@@ -41,8 +41,9 @@ const ARCHIVED_PENALTY: i64 = 200;
 /// its outputs unknown. The evaluation itself carries on.
 const SEARCH_EVALUATION_WAIT: Duration = Duration::from_secs(20);
 /// How long opening a hit, or naming a repository to the CLI, waits on its
-/// evaluation. Large repositories take minutes to download.
-const DETAIL_EVALUATION_WAIT: Duration = Duration::from_secs(300);
+/// evaluation. It outlasts `EVALUATION_LIMIT`, so a view does not report a
+/// failure while its evaluation is still running.
+const DETAIL_EVALUATION_WAIT: Duration = Duration::from_secs(660);
 /// Stops an evaluation that hangs, download included.
 const EVALUATION_LIMIT: Duration = Duration::from_secs(600);
 /// `nix` processes running at once across every search.
@@ -107,6 +108,19 @@ impl FlakeOutputEntry {
 }
 
 impl FlakeHit {
+	/// Fills in a hit the search gave up waiting for, once its details are in.
+	pub fn settle(&mut self, details: &FlakeDetails) {
+		self.packages.clone_from(&details.packages);
+		self.modules.clone_from(&details.modules);
+		self.nixos_module.clone_from(&details.nixos_module);
+		self.home_manager_module
+			.clone_from(&details.home_manager_module);
+		self.system.clone_from(&details.system);
+		self.outputs.clone_from(&details.outputs);
+		self.output_entries.clone_from(&details.output_entries);
+		self.evaluated = true;
+	}
+
 	/// A hit for `flake.nix` in the root of `owner/repo`, for when the user
 	/// names a repository outright instead of searching for one.
 	///
@@ -149,7 +163,8 @@ impl FlakeHit {
 	/// A hit for a flake whose evaluation outlasted the search, kept so a
 	/// large repository is not silently replaced by smaller, less relevant
 	/// ones.
-	fn unevaluated(
+	#[must_use]
+	pub fn unevaluated(
 		repo: String,
 		repo_url: String,
 		match_fragment: Option<String>,
@@ -233,6 +248,40 @@ pub struct FlakeDetails {
 	pub modules: Vec<String>,
 	pub nixos_module: Option<String>,
 	pub home_manager_module: Option<String>,
+}
+
+/// What GitHub alone says about a flake. It arrives in about a second, while
+/// the outputs wait on Nix.
+#[derive(Debug, Clone)]
+pub struct FlakeOverview {
+	pub repo: String,
+	pub repo_url: String,
+	pub description: Option<String>,
+	pub stars: u64,
+	pub topics: Vec<String>,
+	pub homepage: Option<String>,
+	pub default_branch: String,
+	pub pushed_at: Option<String>,
+	pub archived: bool,
+	pub inputs: Vec<String>,
+}
+
+impl FlakeDetails {
+	#[must_use]
+	pub fn overview(&self) -> FlakeOverview {
+		FlakeOverview {
+			repo: self.repo.clone(),
+			repo_url: self.repo_url.clone(),
+			description: self.description.clone(),
+			stars: self.stars,
+			topics: self.topics.clone(),
+			homepage: self.homepage.clone(),
+			default_branch: self.default_branch.clone(),
+			pushed_at: self.pushed_at.clone(),
+			archived: self.archived,
+			inputs: self.inputs.clone(),
+		}
+	}
 }
 
 #[derive(Deserialize)]
@@ -1149,16 +1198,16 @@ fn evaluation_slots() -> &'static Semaphore {
 /// Evaluates a flake at `revision`, or at the repository's current `HEAD`,
 /// waiting at most `wait` for the result.
 ///
-/// With `keep`, an evaluation that outlasts the wait carries on, so the
+/// With `keep_if_slow`, an evaluation that outlasts the wait carries on, so the
 /// download Nix started is not thrown away: the next search, or opening the
-/// hit, finds it further along or done. Without it, the evaluation stops once
-/// nothing waits on it any more, which frees its slot for evaluations that
-/// matter more.
+/// hit, finds it further along or done. Otherwise, and whenever the wait is
+/// cancelled first, as a superseded search is, the evaluation stops once
+/// nothing waits on it, which frees its slot for evaluations that matter more.
 async fn inspect_flake(
 	repo: &str,
 	revision: Option<&str>,
 	wait: Duration,
-	keep: bool,
+	keep_if_slow: bool,
 ) -> Result<FlakeInspection> {
 	if !valid_repo_name(repo) {
 		bail!("invalid GitHub repository name: {repo}");
@@ -1174,15 +1223,17 @@ async fn inspect_flake(
 			.entry(key.clone())
 			.or_insert_with(|| start_evaluation(key.clone(), repo.to_string(), revision))
 			.clone();
-		if keep {
-			evaluation.keep.store(true, Ordering::SeqCst);
-		}
 		evaluation.waiting.fetch_add(1, Ordering::SeqCst);
 		Waiter { key, evaluation }
 	};
 	let mut outcome = waiter.evaluation.outcome.clone();
 	match timeout(wait, outcome.wait_for(Option::is_some)).await {
-		Err(_) => Err(EvaluationPending(repo.to_string()).into()),
+		Err(_) => {
+			if keep_if_slow {
+				waiter.evaluation.keep.store(true, Ordering::SeqCst);
+			}
+			Err(EvaluationPending(repo.to_string()).into())
+		}
 		Ok(Err(_)) => bail!("the evaluation of github:{repo} stopped"),
 		Ok(Ok(done)) => match &*done {
 			Some(Ok(inspection)) => Ok(inspection.clone()),
@@ -1443,7 +1494,16 @@ fn output_entries(inspection: &FlakeInspection) -> Vec<FlakeOutputEntry> {
 		if !has_entries
 			&& !matches!(
 				name.as_str(),
-				"outPath" | "lastModified" | "lastModifiedDate" | "rev" | "shortRev" | "narHash"
+				"outPath"
+					| "lastModified"
+					| "lastModifiedDate"
+					| "rev"
+					| "shortRev"
+					| "narHash"
+					| "_type"
+					| "inputs"
+					| "outputs"
+					| "sourceInfo"
 			) {
 			entries.push(FlakeOutputEntry {
 				path: name.clone(),
@@ -1484,13 +1544,26 @@ fn compact_fragment(fragment: &str) -> String {
 	fragment.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Fetches the selected repository and its flake source concurrently, then
-/// extracts the public metadata and common flake input/output declarations.
+/// Evaluates the selected flake and fetches its GitHub metadata.
 pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
-	let evaluated;
-	let hit = if hit.evaluated {
-		hit
-	} else {
+	fetch_flake_details_with_overview(hit, |_| {}).await
+}
+
+/// Runs `fetch_flake_details`, handing `overview` what GitHub knows as soon as
+/// it answers. A front-end can show that while Nix downloads the repository.
+pub async fn fetch_flake_details_with_overview(
+	hit: &FlakeHit,
+	overview: impl FnOnce(FlakeOverview) + Send,
+) -> Result<FlakeDetails> {
+	let metadata = async {
+		let fetched = fetch_flake_overview(hit).await?;
+		overview(fetched.clone());
+		Ok(fetched)
+	};
+	let outputs = async {
+		if hit.evaluated {
+			return Ok(hit.clone());
+		}
 		let inspection = inspect_flake(
 			&hit.repo,
 			hit.revision.as_deref(),
@@ -1498,14 +1571,40 @@ pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
 			true,
 		)
 		.await?;
-		evaluated = FlakeHit::evaluated(
+		Ok::<_, anyhow::Error>(FlakeHit::evaluated(
 			hit.repo.clone(),
 			hit.match_fragment.clone(),
 			hit.revision.clone(),
 			inspection,
-		);
-		&evaluated
+		))
 	};
+	let (metadata, hit) = tokio::try_join!(metadata, outputs)?;
+
+	Ok(FlakeDetails {
+		repo: metadata.repo,
+		repo_url: metadata.repo_url,
+		path: hit.path,
+		description: metadata.description,
+		stars: metadata.stars,
+		topics: metadata.topics,
+		homepage: metadata.homepage,
+		default_branch: metadata.default_branch,
+		pushed_at: metadata.pushed_at,
+		archived: metadata.archived,
+		inputs: metadata.inputs,
+		outputs: hit.outputs,
+		output_entries: hit.output_entries,
+		packages: hit.packages,
+		system: hit.system,
+		modules: hit.modules,
+		nixos_module: hit.nixos_module,
+		home_manager_module: hit.home_manager_module,
+	})
+}
+
+/// Fetches the repository and its flake source concurrently, then extracts
+/// the public metadata and the declared inputs.
+async fn fetch_flake_overview(hit: &FlakeHit) -> Result<FlakeOverview> {
 	let metadata = gh_api(vec![
 		"-H".into(),
 		"Accept: application/vnd.github+json".into(),
@@ -1521,10 +1620,9 @@ pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
 		serde_json::from_slice(&metadata).context("parsing GitHub repository response")?;
 	let source = String::from_utf8(source).context("flake.nix was not valid UTF-8")?;
 
-	Ok(FlakeDetails {
+	Ok(FlakeOverview {
 		repo: hit.repo.clone(),
 		repo_url: hit.repo_url.clone(),
-		path: hit.path.clone(),
 		description: repository
 			.description
 			.filter(|value| !value.trim().is_empty()),
@@ -1535,13 +1633,6 @@ pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
 		pushed_at: repository.pushed_at,
 		archived: repository.archived,
 		inputs: classify_inputs(&source),
-		outputs: hit.outputs.clone(),
-		output_entries: hit.output_entries.clone(),
-		packages: hit.packages.clone(),
-		system: hit.system.clone(),
-		modules: hit.modules.clone(),
-		nixos_module: hit.nixos_module.clone(),
-		home_manager_module: hit.home_manager_module.clone(),
 	})
 }
 
@@ -1641,14 +1732,20 @@ fn balanced_block(source: &str, open: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::Arc;
+	use std::time::Duration;
+
+	use tokio::sync::watch;
+	use tokio::time::timeout;
+
 	use super::{
-		BranchRef, Candidate, EvaluatedOutputs, FlakeHit, FlakeInspection, FlakePackage, GitObject,
-		GitTarget, MAX_FLAKE_CANDIDATES, RESERVED_CODE_CANDIDATES, RepositoryNode, Sighting,
-		best_output_score, classify_inputs, classify_output_names, compact_fragment,
-		evaluated_score, github_references, initial_score, insert_candidate,
-		inspection_from_evaluation, is_project, is_relevant, output_entries, output_name_score,
-		pending_hit, ranked_hits, repository_name_score, repository_reference, repository_searches,
-		select_candidates,
+		BranchRef, Candidate, EvaluatedOutputs, Evaluation, EvaluationPending, FlakeDetails,
+		FlakeHit, FlakeInspection, FlakePackage, GitObject, GitTarget, MAX_FLAKE_CANDIDATES,
+		RESERVED_CODE_CANDIDATES, RepositoryNode, Sighting, best_output_score, classify_inputs,
+		classify_output_names, compact_fragment, evaluated_score, github_references, initial_score,
+		insert_candidate, inspect_flake, inspection_from_evaluation, is_project, is_relevant,
+		lock_evaluations, output_entries, output_name_score, pending_hit, ranked_hits,
+		repository_name_score, repository_reference, repository_searches, select_candidates,
 	};
 	use std::collections::BTreeMap;
 
@@ -1716,6 +1813,82 @@ mod tests {
 				target: Some(GitTarget { oid: "abc".into() }),
 			}),
 		}
+	}
+
+	#[test]
+	fn settling_a_hit_keeps_every_evaluated_field() {
+		let evaluated = FlakeHit::evaluated(
+			"owner/repo".into(),
+			None,
+			None,
+			inspection(
+				&["default"],
+				&["nixosModules.default", "homeModules.default"],
+			),
+		);
+		let details = FlakeDetails {
+			repo: evaluated.repo.clone(),
+			repo_url: evaluated.repo_url.clone(),
+			path: evaluated.path.clone(),
+			description: None,
+			stars: 0,
+			topics: Vec::new(),
+			homepage: None,
+			default_branch: "main".into(),
+			pushed_at: None,
+			archived: false,
+			inputs: Vec::new(),
+			outputs: evaluated.outputs.clone(),
+			output_entries: evaluated.output_entries.clone(),
+			packages: evaluated.packages.clone(),
+			system: evaluated.system.clone(),
+			modules: evaluated.modules.clone(),
+			nixos_module: evaluated.nixos_module.clone(),
+			home_manager_module: evaluated.home_manager_module.clone(),
+		};
+		let mut hit = FlakeHit::unevaluated("owner/repo".into(), String::new(), None, None);
+		hit.settle(&details);
+		assert!(hit.evaluated);
+		assert_eq!(hit.outputs, evaluated.outputs);
+		assert_eq!(hit.output_entries, evaluated.output_entries);
+		assert_eq!(hit.nixos_module, evaluated.nixos_module);
+		assert_eq!(hit.home_manager_module, evaluated.home_manager_module);
+	}
+
+	#[tokio::test]
+	async fn a_cancelled_search_stops_only_evaluations_nothing_kept() {
+		// A stand-in evaluation that never finishes, so no `nix` runs.
+		let insert = |key: &str| {
+			let (sender, outcome) = watch::channel(None);
+			let task = tokio::spawn(async move {
+				let _sender = sender;
+				std::future::pending::<()>().await;
+			});
+			lock_evaluations().insert(
+				key.to_string(),
+				Evaluation {
+					outcome,
+					task: task.abort_handle(),
+					keep: Arc::default(),
+					waiting: Arc::default(),
+				},
+			);
+		};
+
+		// Cancelled before its wait ran out, as a superseded search is.
+		insert("test/cancelled@rev");
+		let cancelled = timeout(
+			Duration::from_millis(10),
+			inspect_flake("test/cancelled", Some("rev"), Duration::from_secs(60), true),
+		)
+		.await;
+		assert!(cancelled.is_err());
+		assert!(!lock_evaluations().contains_key("test/cancelled@rev"));
+
+		insert("test/slow@rev");
+		let slow = inspect_flake("test/slow", Some("rev"), Duration::from_millis(10), true).await;
+		assert!(slow.is_err_and(|error| error.is::<EvaluationPending>()));
+		assert!(lock_evaluations().contains_key("test/slow@rev"));
 	}
 
 	#[test]
