@@ -12,7 +12,7 @@ let
 			stable = packages.${package};
 			nightly = packages."${package}-nightly";
 		in
-		stable.version == "0.5.5"
+		stable.version == "0.6.0"
 		&& nightly.version == expectedNightly
 		&& stable.src != nightly.src
 		&& overlay.${package}.drvPath == stable.drvPath
