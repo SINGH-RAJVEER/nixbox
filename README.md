@@ -129,8 +129,9 @@ Install the CLI separately with `nix profile add github:SINGH-RAJVEER/nixbox#nix
 
 ```sh
 nixbox-cli search ripgrep            # search the configured channel
-nixbox-cli install ripgrep           # add it, wire the import, rebuild
-nixbox-cli remove ripgrep            # drop it and rebuild
+nixbox-cli install ripgrep           # add it to the configuration and your profile
+nixbox-cli remove ripgrep            # drop it from both
+nixbox-cli sync                      # rebuild to activate quick-installed changes
 nixbox-cli list                      # what NixBox manages
 nixbox-cli scan                      # packages you declared by hand
 nixbox-cli migrate htop              # move one of them into the managed file

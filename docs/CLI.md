@@ -33,7 +33,7 @@ For supported dendritic configurations, `status` and `doctor` report `flake.nix`
 
 `nixbox-cli config set dendritic-detection false` disables native discovery and uses conventional file placement. Set it to `true` to restore automatic dendritic handling. Saved work, including packages held back by a recovery action, must be completed or discarded before changing modes. Disabled detection refuses writes or rebuilds in a dendritic tree; it does not convert the tree to a conventional layout.
 
-`nixbox-cli config set quick-install true` turns on [quick install](QUICK_INSTALL.md), the same setting the GUI and TUI use. `nixbox-cli install` and `nixbox-cli remove` then add the change to your profile with `nix profile` and leave the rebuild for `nixbox-cli sync`; `--rebuild` rebuilds straight away for one command.
+[Quick install](QUICK_INSTALL.md) is on by default and is the same setting the GUI and TUI use; `nixbox-cli config set quick-install false` turns it off. While it is on, `nixbox-cli install` and `nixbox-cli remove` add the change to your profile with `nix profile` and leave the rebuild for `nixbox-cli sync`; `--rebuild` rebuilds straight away for one command.
 
 `nixbox-cli config set preflight-eval false` stops the dry run that checks a flake configuration before each switch, and the check of a new lock during `nixbox-cli update`. It is on by default. See [Before a rebuild](REBUILD_FAILURES.md#before-a-rebuild).
 
@@ -74,7 +74,7 @@ Writing happens before the rebuild. If a rebuild fails, the files already reflec
 
 ## Package profiles
 
-By default every package change rebuilds NixOS or Home Manager. `nixbox-cli --target <target> profile setup` moves that target's packages into an independent Nix profile instead: installs and removals then build only the profile and never rebuild the configuration. Building the NixOS profile still asks for sudo; the Home Manager profile belongs to you. Setup rebuilds the configuration once, to put the profile on PATH. Modules, options and migrations still rebuild, because they reach beyond a list of packages.
+Without a package profile, package changes take effect through a NixOS or Home Manager rebuild, which quick install defers until a sync. `nixbox-cli --target <target> profile setup` moves that target's packages into an independent Nix profile instead: installs and removals then build only the profile and never rebuild the configuration. Building the NixOS profile still asks for sudo; the Home Manager profile belongs to you. Setup rebuilds the configuration once, to put the profile on PATH. Modules, options and migrations still rebuild, because they reach beyond a list of packages.
 
 | Command | Purpose |
 | --- | --- |
@@ -123,7 +123,7 @@ The TUI queues operations and applies them in a batch, and saves that queue to t
 
 ## Configuration migration
 
-Enable the shared Experimental setting with `nixbox-cli config set config-migration true`. Run `nixbox-cli config migrate --dry-run` to see the tree for the selected target. Add `--verify` to compare evaluations during the preview. After reviewing the plan, use `nixbox-cli config migrate --yes` to verify and write the files. Run `nixbox-cli apply` to activate the configuration.
+Configuration migration is on by default; `nixbox-cli config set config-migration false` turns it off. Run `nixbox-cli config migrate --dry-run` to see the tree for the selected target. Add `--verify` to compare evaluations during the preview. After reviewing the plan, use `nixbox-cli config migrate --yes` to verify and write the files. Run `nixbox-cli apply` to activate the configuration.
 
 See [Configuration migration](MANAGED_FILES.md#configuration-migration) for supported layouts and what moves into each file.
 

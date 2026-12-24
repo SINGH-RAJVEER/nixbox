@@ -18,7 +18,6 @@ pub(super) fn draw_settings_popup(f: &mut Frame, app: &App) {
 		SettingsPage::Telemetry
 			| SettingsPage::TelemetryPreview
 			| SettingsPage::Shortcuts
-			| SettingsPage::Experimental
 			| SettingsPage::Migration
 	) {
 		76
@@ -79,11 +78,7 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 				format!(
 					"  {:<13} {}  >",
 					"Usage data",
-					if app.session.engine.config.telemetry.enabled {
-						"On"
-					} else {
-						"Off"
-					}
+					on_off(app.session.engine.config.telemetry.enabled)
 				),
 				format!(
 					"  {:<13} {}  >",
@@ -96,7 +91,17 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 						.or(app.session.engine.config.home_configuration.as_deref())
 						.unwrap_or("Select output")
 				),
-				format!("  {:<12} {}  >", "Experimental", "View"),
+				format!(
+					"  {:<13} {}",
+					"Quick install",
+					on_off(app.session.engine.config.quick_install)
+				),
+				format!(
+					"  {:<13} {}",
+					"Migration",
+					on_off(app.session.engine.config.config_migration)
+				),
+				format!("  {:<13} {}  >", "Preview", "Migration"),
 				format!("  {:<12} {}  >", "Shortcuts", "View"),
 				format!(
 					"  {:<13} {}  >",
@@ -189,24 +194,6 @@ fn settings_content(app: &App) -> (&'static str, Vec<String>, usize) {
 			));
 			(" Usage data ", labels, selected)
 		}
-		SettingsPage::Experimental => {
-			let mut labels = vec![
-				option_label("Quick install", app.session.engine.config.quick_install),
-				option_label(
-					"Configuration migration",
-					app.session.engine.config.config_migration,
-				),
-			];
-			if app.session.engine.config.config_migration {
-				labels.push("  Preview configuration migration  >".into());
-			}
-			labels.push(String::new());
-			labels.extend(wrap(
-				"Quick install applies package changes to your profile and defers the rebuild. Press s on the Building tab to sync.",
-				68,
-			));
-			(" Experimental ", labels, selected)
-		}
 		SettingsPage::Migration => {
 			let mut labels = vec![
 				"  Verify preview or retry planning".into(),
@@ -266,6 +253,10 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 		lines.push(line);
 	}
 	lines
+}
+
+fn on_off(enabled: bool) -> &'static str {
+	if enabled { "On" } else { "Off" }
 }
 
 fn option_label(label: &str, selected: bool) -> String {

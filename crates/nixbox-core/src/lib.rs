@@ -83,6 +83,9 @@ pub(crate) mod tests {
 			Config {
 				home_manager_main_file: Some(self.path.join("home.nix")),
 				nixos_main_file: Some(self.path.join("configuration.nix")),
+				// Tests opt in, so a rebuild test never touches the host's
+				// real Nix profile.
+				quick_install: false,
 				..Config::default()
 			}
 		}

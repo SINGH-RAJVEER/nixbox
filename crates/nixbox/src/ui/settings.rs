@@ -44,7 +44,6 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 	let privacy = privacy_section(app, cx);
 	let terminal_apps = super::terminal_apps::render(cx);
 	let shortcuts = keyboard_section(cx);
-	let experimental = experimental_section(app, cx);
 	v_flex()
 		.size_full()
 		.child(page_header(
@@ -66,8 +65,7 @@ pub fn render(app: &mut NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 				.child(window)
 				.child(privacy)
 				.child(terminal_apps)
-				.child(shortcuts)
-				.child(experimental),
+				.child(shortcuts),
 		)
 		.into_any_element()
 }
@@ -178,6 +176,19 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		"Discover flake-parts hosts and Home Manager outputs."
 	};
 
+	let quick_install = Switch::new("quick-install")
+		.checked(config.quick_install)
+		.on_click(cx.listener(|this, checked: &bool, _, cx| {
+			this.set_quick_install(*checked, cx);
+		}));
+	let config_migration = config.config_migration;
+	let nix_format = config.nix_format;
+	let migration = Switch::new("config-migration")
+		.checked(config_migration)
+		.on_click(cx.listener(|this, enabled: &bool, _, cx| {
+			this.set_config_migration(*enabled, cx);
+		}));
+
 	let directory = configuration_directory(app, cx);
 	section(
 		"Nix configuration",
@@ -210,7 +221,22 @@ fn nix_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 		dendritic,
 		cx,
 	))
-	.child(nix_format_rows(config.nix_format, cx))
+	.child(setting(
+		"Quick install",
+		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
+		quick_install,
+		cx,
+	))
+	.child(nix_format_rows(nix_format, cx))
+	.child(setting(
+		"Configuration migration",
+		"Preview how NixBox would reorganize the selected configuration.",
+		migration,
+		cx,
+	))
+	.when(config_migration, |section| {
+		section.child(crate::migration::render(app, cx))
+	})
 	.into_any_element()
 }
 
@@ -376,42 +402,6 @@ fn privacy_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
 			}),
 		)
 		.into_any_element()
-}
-
-/// Features still settling in, shared with the terminal UI and `nixbox-cli`.
-fn experimental_section(app: &NixboxApp, cx: &mut Context<NixboxApp>) -> AnyElement {
-	let quick_install = Switch::new("quick-install")
-		.checked(app.session.engine.config.quick_install)
-		.on_click(cx.listener(|this, checked: &bool, _, cx| {
-			this.set_quick_install(*checked, cx);
-		}));
-	let migration = Switch::new("config-migration")
-		.checked(app.session.engine.config.config_migration)
-		.on_click(cx.listener(|this, enabled: &bool, _, cx| {
-			this.set_config_migration(*enabled, cx);
-		}));
-	section(
-		"Experimental",
-		"May change or go away. Shared with the terminal UI and the command line.",
-		false,
-		cx,
-	)
-	.child(setting(
-		"Quick install",
-		"Add and remove packages with nix profile and write them to the configuration without rebuilding. Sync system rebuilds later. Targets in profile mode are unaffected.",
-		quick_install,
-		cx,
-	))
-	.child(setting(
-		"Configuration migration",
-		"Preview how NixBox would reorganize the selected configuration.",
-		migration,
-		cx,
-	))
-	.when(app.session.engine.config.config_migration, |section| {
-		section.child(crate::migration::render(app, cx))
-	})
-	.into_any_element()
 }
 
 fn keyboard_section(cx: &mut Context<NixboxApp>) -> AnyElement {

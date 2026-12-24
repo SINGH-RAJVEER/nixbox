@@ -62,6 +62,9 @@ pub struct Engine {
 	pub home_settings: SettingsManifest,
 	/// Options set in `nixbox-system-settings.nix`.
 	pub nixos_settings: SettingsManifest,
+	/// Why the legacy files could not be upgraded at startup. Their targets
+	/// refuse edits until the migration succeeds.
+	pub upgrade_error: Option<String>,
 }
 
 impl Engine {
@@ -139,6 +142,12 @@ impl Engine {
 	/// Same as [`Engine::load`] but with settings supplied by the caller —
 	/// used when a front-end overrides the target or channel per invocation.
 	pub fn with_config(config: Config) -> Result<Self> {
+		Self::open(config, true)
+	}
+
+	/// `upgrade` is off only when the automatic upgrade of legacy files has
+	/// already failed and an interface opens so the user can see why.
+	pub(crate) fn open(config: Config, upgrade: bool) -> Result<Self> {
 		let config = Self::resolve_config(config)?;
 		if crate::configurations::selected_layout(&config)?.is_some() {
 			anyhow::ensure!(
@@ -148,7 +157,7 @@ impl Engine {
 				"legacy flake-file migration must be completed before dendritic integration"
 			);
 		}
-		if !config.config_migration && crate::configurations::selected_layout(&config)?.is_none() {
+		if upgrade && crate::configurations::selected_layout(&config)?.is_none() {
 			crate::config_migration::upgrade_on_startup(&config)?;
 		}
 		let home_manifest = load_manifest(&config, Target::HomeManager)?;
@@ -168,6 +177,7 @@ impl Engine {
 			flakes,
 			home_settings,
 			nixos_settings,
+			upgrade_error: None,
 		})
 	}
 
@@ -188,6 +198,7 @@ impl Engine {
 			flakes: Vec::new(),
 			home_settings: SettingsManifest::default(),
 			nixos_settings: SettingsManifest::default(),
+			upgrade_error: None,
 		}
 	}
 

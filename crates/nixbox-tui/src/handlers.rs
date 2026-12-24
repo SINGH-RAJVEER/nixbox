@@ -325,15 +325,14 @@ fn handle_settings_select(
 	}
 }
 
-const QUICK_INSTALL_ROW: usize = 0;
-const CONFIG_MIGRATION_ROW: usize = 1;
-const OPEN_MIGRATION_ROW: usize = 2;
-const NIX_INDENT_ROW: usize = 8;
+const QUICK_INSTALL_ROW: usize = 6;
+const CONFIG_MIGRATION_ROW: usize = 7;
+const OPEN_MIGRATION_ROW: usize = 8;
+const NIX_INDENT_ROW: usize = 10;
 
 fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 	match page {
 		SettingsPage::Main => NIX_INDENT_ROW + 1,
-		SettingsPage::Experimental => 2 + usize::from(app.session.engine.config.config_migration),
 		SettingsPage::Migration => crate::migration::ACTIONS + app.migration.lines().len(),
 		SettingsPage::Configurations => app.configuration_choices.len().max(1),
 		SettingsPage::Shortcuts => {
@@ -355,6 +354,13 @@ fn settings_option_count(app: &App, page: SettingsPage) -> usize {
 
 fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	if app.settings_page == SettingsPage::Main {
+		// These rows act in place instead of opening a page of choices.
+		match app.settings_cursor {
+			QUICK_INSTALL_ROW => return toggle_quick_install(app),
+			CONFIG_MIGRATION_ROW => return toggle_config_migration(app),
+			OPEN_MIGRATION_ROW => return open_migration(app, tx),
+			_ => {}
+		}
 		app.settings_page = match app.settings_cursor {
 			0 => SettingsPage::InputMode,
 			1 => SettingsPage::Theme,
@@ -362,7 +368,6 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 			3 => SettingsPage::Channel,
 			4 => SettingsPage::Telemetry,
 			5 => SettingsPage::Configurations,
-			6 => SettingsPage::Experimental,
 			NIX_INDENT_ROW => SettingsPage::NixIndent,
 			_ => SettingsPage::Shortcuts,
 		};
@@ -397,31 +402,13 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 					})
 					.unwrap_or(0)
 			}
-			SettingsPage::TelemetryPreview
-			| SettingsPage::Shortcuts
-			| SettingsPage::Experimental
-			| SettingsPage::Migration => 0,
+			SettingsPage::TelemetryPreview | SettingsPage::Shortcuts | SettingsPage::Migration => 0,
 		};
 		app.status = if app.settings_page == SettingsPage::Shortcuts {
 			"Keyboard shortcuts for the current input mode. Esc returns.".into()
 		} else {
 			"↑/↓ select  ·  Enter confirm  ·  Esc back".into()
 		};
-		return;
-	}
-	// Experimental switches toggle in place, like the telemetry options.
-	if app.settings_page == SettingsPage::Experimental {
-		match app.settings_cursor {
-			QUICK_INSTALL_ROW => toggle_quick_install(app),
-			CONFIG_MIGRATION_ROW => toggle_config_migration(app),
-			OPEN_MIGRATION_ROW if app.session.engine.config.config_migration => {
-				app.settings_page = SettingsPage::Migration;
-				app.settings_cursor = 0;
-				crate::migration::start_plan(app, tx);
-				app.status = "Planning the migration of the selected target. Esc returns.".into();
-			}
-			_ => {}
-		}
 		return;
 	}
 	if app.settings_page == SettingsPage::Migration {
@@ -534,7 +521,6 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 		SettingsPage::Main
 		| SettingsPage::Telemetry
 		| SettingsPage::TelemetryPreview
-		| SettingsPage::Experimental
 		| SettingsPage::Migration
 		| SettingsPage::Shortcuts => {
 			unreachable!()
@@ -543,6 +529,17 @@ fn select_setting(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
 	let _ = app.session.engine.config.save();
 	app.settings_page = SettingsPage::Main;
 	app.settings_cursor = settings_main_index(page);
+}
+
+fn open_migration(app: &mut App, tx: &mpsc::Sender<AppEvent>) {
+	if !app.session.engine.config.config_migration {
+		app.status = "Turn configuration migration on to preview it.".into();
+		return;
+	}
+	app.settings_page = SettingsPage::Migration;
+	app.settings_cursor = 0;
+	crate::migration::start_plan(app, tx);
+	app.status = "Planning the migration of the selected target. Esc returns.".into();
 }
 
 fn toggle_quick_install(app: &mut App) {
@@ -575,7 +572,7 @@ fn toggle_config_migration(app: &mut App) {
 fn close_settings_page(app: &mut App) {
 	if app.settings_page == SettingsPage::Migration {
 		app.migration.reset();
-		app.settings_page = SettingsPage::Experimental;
+		app.settings_page = SettingsPage::Main;
 		app.settings_cursor = OPEN_MIGRATION_ROW;
 		return;
 	}
@@ -607,8 +604,8 @@ fn settings_main_index(page: SettingsPage) -> usize {
 		SettingsPage::Channel => 3,
 		SettingsPage::Telemetry | SettingsPage::TelemetryPreview => 4,
 		SettingsPage::Configurations => 5,
-		SettingsPage::Experimental | SettingsPage::Migration => 6,
-		SettingsPage::Shortcuts => 7,
+		SettingsPage::Migration => OPEN_MIGRATION_ROW,
+		SettingsPage::Shortcuts => 9,
 		SettingsPage::NixIndent => NIX_INDENT_ROW,
 	}
 }
@@ -1169,18 +1166,17 @@ mod tests {
 	fn every_settings_row_opens_its_own_page() {
 		let mut app = test_app();
 		let pages = [
-			SettingsPage::InputMode,
-			SettingsPage::Theme,
-			SettingsPage::Target,
-			SettingsPage::Channel,
-			SettingsPage::Telemetry,
-			SettingsPage::Configurations,
-			SettingsPage::Experimental,
-			SettingsPage::Shortcuts,
-			SettingsPage::NixIndent,
+			(0, SettingsPage::InputMode),
+			(1, SettingsPage::Theme),
+			(2, SettingsPage::Target),
+			(3, SettingsPage::Channel),
+			(4, SettingsPage::Telemetry),
+			(5, SettingsPage::Configurations),
+			(9, SettingsPage::Shortcuts),
+			(NIX_INDENT_ROW, SettingsPage::NixIndent),
 		];
 
-		for (index, page) in pages.into_iter().enumerate() {
+		for (index, page) in pages {
 			app.settings_page = SettingsPage::Main;
 			app.settings_cursor = index;
 			select_setting(&mut app, &tokio::sync::mpsc::channel(1).0);
