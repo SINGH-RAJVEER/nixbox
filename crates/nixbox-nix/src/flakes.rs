@@ -233,6 +233,40 @@ pub struct FlakeDetails {
 	pub home_manager_module: Option<String>,
 }
 
+/// What GitHub alone says about a flake. It arrives in about a second, while
+/// the outputs wait on Nix.
+#[derive(Debug, Clone)]
+pub struct FlakeOverview {
+	pub repo: String,
+	pub repo_url: String,
+	pub description: Option<String>,
+	pub stars: u64,
+	pub topics: Vec<String>,
+	pub homepage: Option<String>,
+	pub default_branch: String,
+	pub pushed_at: Option<String>,
+	pub archived: bool,
+	pub inputs: Vec<String>,
+}
+
+impl FlakeDetails {
+	#[must_use]
+	pub fn overview(&self) -> FlakeOverview {
+		FlakeOverview {
+			repo: self.repo.clone(),
+			repo_url: self.repo_url.clone(),
+			description: self.description.clone(),
+			stars: self.stars,
+			topics: self.topics.clone(),
+			homepage: self.homepage.clone(),
+			default_branch: self.default_branch.clone(),
+			pushed_at: self.pushed_at.clone(),
+			archived: self.archived,
+			inputs: self.inputs.clone(),
+		}
+	}
+}
+
 #[derive(Deserialize)]
 struct CodeSearchResponse {
 	items: Vec<CodeSearchItem>,
@@ -1421,13 +1455,26 @@ fn compact_fragment(fragment: &str) -> String {
 	fragment.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Fetches the selected repository and its flake source concurrently, then
-/// extracts the public metadata and common flake input/output declarations.
+/// Evaluates the selected flake and fetches its GitHub metadata.
 pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
-	let evaluated;
-	let hit = if hit.evaluated {
-		hit
-	} else {
+	fetch_flake_details_with_overview(hit, |_| {}).await
+}
+
+/// Runs `fetch_flake_details`, handing `overview` what GitHub knows as soon as
+/// it answers. A front-end can show that while Nix downloads the repository.
+pub async fn fetch_flake_details_with_overview(
+	hit: &FlakeHit,
+	overview: impl FnOnce(FlakeOverview) + Send,
+) -> Result<FlakeDetails> {
+	let metadata = async {
+		let fetched = fetch_flake_overview(hit).await?;
+		overview(fetched.clone());
+		Ok(fetched)
+	};
+	let outputs = async {
+		if hit.evaluated {
+			return Ok(hit.clone());
+		}
 		let inspection = inspect_flake(
 			&hit.repo,
 			hit.revision.as_deref(),
@@ -1435,14 +1482,40 @@ pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
 			true,
 		)
 		.await?;
-		evaluated = FlakeHit::evaluated(
+		Ok::<_, anyhow::Error>(FlakeHit::evaluated(
 			hit.repo.clone(),
 			hit.match_fragment.clone(),
 			hit.revision.clone(),
 			inspection,
-		);
-		&evaluated
+		))
 	};
+	let (metadata, hit) = tokio::try_join!(metadata, outputs)?;
+
+	Ok(FlakeDetails {
+		repo: metadata.repo,
+		repo_url: metadata.repo_url,
+		path: hit.path,
+		description: metadata.description,
+		stars: metadata.stars,
+		topics: metadata.topics,
+		homepage: metadata.homepage,
+		default_branch: metadata.default_branch,
+		pushed_at: metadata.pushed_at,
+		archived: metadata.archived,
+		inputs: metadata.inputs,
+		outputs: hit.outputs,
+		output_entries: hit.output_entries,
+		packages: hit.packages,
+		system: hit.system,
+		modules: hit.modules,
+		nixos_module: hit.nixos_module,
+		home_manager_module: hit.home_manager_module,
+	})
+}
+
+/// Fetches the repository and its flake source concurrently, then extracts
+/// the public metadata and the declared inputs.
+async fn fetch_flake_overview(hit: &FlakeHit) -> Result<FlakeOverview> {
 	let metadata = gh_api(vec![
 		"-H".into(),
 		"Accept: application/vnd.github+json".into(),
@@ -1458,10 +1531,9 @@ pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
 		serde_json::from_slice(&metadata).context("parsing GitHub repository response")?;
 	let source = String::from_utf8(source).context("flake.nix was not valid UTF-8")?;
 
-	Ok(FlakeDetails {
+	Ok(FlakeOverview {
 		repo: hit.repo.clone(),
 		repo_url: hit.repo_url.clone(),
-		path: hit.path.clone(),
 		description: repository
 			.description
 			.filter(|value| !value.trim().is_empty()),
@@ -1472,13 +1544,6 @@ pub async fn fetch_flake_details(hit: &FlakeHit) -> Result<FlakeDetails> {
 		pushed_at: repository.pushed_at,
 		archived: repository.archived,
 		inputs: classify_inputs(&source),
-		outputs: hit.outputs.clone(),
-		output_entries: hit.output_entries.clone(),
-		packages: hit.packages.clone(),
-		system: hit.system.clone(),
-		modules: hit.modules.clone(),
-		nixos_module: hit.nixos_module.clone(),
-		home_manager_module: hit.home_manager_module.clone(),
 	})
 }
 
