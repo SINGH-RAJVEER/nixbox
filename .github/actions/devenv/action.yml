@@ -1,0 +1,17 @@
+name: Set up devenv
+description: Install Nix and devenv, so CI uses the toolchain pinned in devenv.lock
+
+runs:
+  using: composite
+  steps:
+    - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      with:
+        extra_nix_config: |
+          extra-substituters = https://devenv.cachix.org https://nixbox.cachix.org
+          extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw= nixbox.cachix.org-1:aAlStGW7Q18EIEW91Ql9Iebuu/MsyXC/WKg/TlOxn0A=
+    - name: Install devenv
+      shell: bash
+      run: nix profile add github:cachix/devenv/v2.4.0
+    - name: Build the development shell
+      shell: bash
+      run: devenv shell -- rustc --version

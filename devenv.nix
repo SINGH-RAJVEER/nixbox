@@ -39,7 +39,7 @@ in
 
 	languages.rust = {
 		enable = true;
-		channel = "nixpkgs";
+		channel = "stable";
 		components = [
 			"rustc"
 			"cargo"
