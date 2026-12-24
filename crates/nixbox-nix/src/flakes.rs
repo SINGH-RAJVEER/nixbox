@@ -1149,16 +1149,16 @@ fn evaluation_slots() -> &'static Semaphore {
 /// Evaluates a flake at `revision`, or at the repository's current `HEAD`,
 /// waiting at most `wait` for the result.
 ///
-/// With `keep`, an evaluation that outlasts the wait carries on, so the
+/// With `keep_if_slow`, an evaluation that outlasts the wait carries on, so the
 /// download Nix started is not thrown away: the next search, or opening the
-/// hit, finds it further along or done. Without it, the evaluation stops once
-/// nothing waits on it any more, which frees its slot for evaluations that
-/// matter more.
+/// hit, finds it further along or done. Otherwise, and whenever the wait is
+/// cancelled first, as a superseded search is, the evaluation stops once
+/// nothing waits on it, which frees its slot for evaluations that matter more.
 async fn inspect_flake(
 	repo: &str,
 	revision: Option<&str>,
 	wait: Duration,
-	keep: bool,
+	keep_if_slow: bool,
 ) -> Result<FlakeInspection> {
 	if !valid_repo_name(repo) {
 		bail!("invalid GitHub repository name: {repo}");
@@ -1174,15 +1174,17 @@ async fn inspect_flake(
 			.entry(key.clone())
 			.or_insert_with(|| start_evaluation(key.clone(), repo.to_string(), revision))
 			.clone();
-		if keep {
-			evaluation.keep.store(true, Ordering::SeqCst);
-		}
 		evaluation.waiting.fetch_add(1, Ordering::SeqCst);
 		Waiter { key, evaluation }
 	};
 	let mut outcome = waiter.evaluation.outcome.clone();
 	match timeout(wait, outcome.wait_for(Option::is_some)).await {
-		Err(_) => Err(EvaluationPending(repo.to_string()).into()),
+		Err(_) => {
+			if keep_if_slow {
+				waiter.evaluation.keep.store(true, Ordering::SeqCst);
+			}
+			Err(EvaluationPending(repo.to_string()).into())
+		}
 		Ok(Err(_)) => bail!("the evaluation of github:{repo} stopped"),
 		Ok(Ok(done)) => match &*done {
 			Some(Ok(inspection)) => Ok(inspection.clone()),
@@ -1641,14 +1643,20 @@ fn balanced_block(source: &str, open: usize) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::Arc;
+	use std::time::Duration;
+
+	use tokio::sync::watch;
+	use tokio::time::timeout;
+
 	use super::{
-		BranchRef, Candidate, EvaluatedOutputs, FlakeHit, FlakeInspection, FlakePackage, GitObject,
-		GitTarget, MAX_FLAKE_CANDIDATES, RESERVED_CODE_CANDIDATES, RepositoryNode, Sighting,
-		best_output_score, classify_inputs, classify_output_names, compact_fragment,
-		evaluated_score, github_references, initial_score, insert_candidate,
-		inspection_from_evaluation, is_project, is_relevant, output_entries, output_name_score,
-		pending_hit, ranked_hits, repository_name_score, repository_reference, repository_searches,
-		select_candidates,
+		BranchRef, Candidate, EvaluatedOutputs, Evaluation, EvaluationPending, FlakeHit,
+		FlakeInspection, FlakePackage, GitObject, GitTarget, MAX_FLAKE_CANDIDATES,
+		RESERVED_CODE_CANDIDATES, RepositoryNode, Sighting, best_output_score, classify_inputs,
+		classify_output_names, compact_fragment, evaluated_score, github_references, initial_score,
+		insert_candidate, inspect_flake, inspection_from_evaluation, is_project, is_relevant,
+		lock_evaluations, output_entries, output_name_score, pending_hit, ranked_hits,
+		repository_name_score, repository_reference, repository_searches, select_candidates,
 	};
 	use std::collections::BTreeMap;
 
@@ -1716,6 +1724,42 @@ mod tests {
 				target: Some(GitTarget { oid: "abc".into() }),
 			}),
 		}
+	}
+
+	#[tokio::test]
+	async fn a_cancelled_search_stops_only_evaluations_nothing_kept() {
+		// A stand-in evaluation that never finishes, so no `nix` runs.
+		let insert = |key: &str| {
+			let (sender, outcome) = watch::channel(None);
+			let task = tokio::spawn(async move {
+				let _sender = sender;
+				std::future::pending::<()>().await;
+			});
+			lock_evaluations().insert(
+				key.to_string(),
+				Evaluation {
+					outcome,
+					task: task.abort_handle(),
+					keep: Arc::default(),
+					waiting: Arc::default(),
+				},
+			);
+		};
+
+		// Cancelled before its wait ran out, as a superseded search is.
+		insert("test/cancelled@rev");
+		let cancelled = timeout(
+			Duration::from_millis(10),
+			inspect_flake("test/cancelled", Some("rev"), Duration::from_secs(60), true),
+		)
+		.await;
+		assert!(cancelled.is_err());
+		assert!(!lock_evaluations().contains_key("test/cancelled@rev"));
+
+		insert("test/slow@rev");
+		let slow = inspect_flake("test/slow", Some("rev"), Duration::from_millis(10), true).await;
+		assert!(slow.is_err_and(|error| error.is::<EvaluationPending>()));
+		assert!(lock_evaluations().contains_key("test/slow@rev"));
 	}
 
 	#[test]
