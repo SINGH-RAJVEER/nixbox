@@ -103,7 +103,12 @@ impl Engine {
 						.is_ok_and(|resolved| crate::config_migration::pending(&resolved))
 					&& let Ok(mut engine) = Self::open(config.clone(), false)
 				{
-					engine.upgrade_error = Some(format!("{error:#}"));
+					// A status line cuts long text off, so the cause goes first.
+					let causes: Vec<_> = error.chain().skip(1).map(ToString::to_string).collect();
+					engine.upgrade_error = Some(format!(
+						"Migration failed, edits are refused: {}",
+						causes.join(": ")
+					));
 					return Ok(engine);
 				}
 				if !config.dendritic_detection

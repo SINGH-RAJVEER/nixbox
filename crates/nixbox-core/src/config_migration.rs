@@ -804,7 +804,8 @@ mod tests {
 		config.config_migration = true;
 		assert!(crate::Engine::with_config(config.clone()).is_err());
 		let engine = crate::Engine::for_interface(config.clone()).unwrap();
-		assert!(engine.upgrade_error.is_some());
+		let shown = engine.upgrade_error.as_deref().unwrap();
+		assert!(shown.contains("unrecognised edits"), "{shown}");
 		assert!(ensure_adopted(&engine.config, target).is_err());
 		config.config_migration = false;
 		assert!(crate::Engine::for_interface(config).is_err());
