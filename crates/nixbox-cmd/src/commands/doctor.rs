@@ -286,7 +286,7 @@ async fn gh_available() -> Check {
 			name: "gh",
 			level: Level::Warn,
 			detail:
-				"`gh` is missing or not logged in; `nixbox-cli flake search` needs `gh auth login`"
+				"`gh` is missing or not logged in; run `nixbox-cli flake login` to use `flake search`"
 					.into(),
 		}
 	}

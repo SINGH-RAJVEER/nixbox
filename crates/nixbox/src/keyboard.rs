@@ -604,6 +604,10 @@ impl NixboxApp {
 						&& self.active_filter().is_some()
 				{
 					self.vim_normal(window, cx);
+				} else if self.page == Page::Flakes
+					&& matches!(self.github, nixbox_nix::github::Gate::SigningIn { .. })
+				{
+					self.cancel_github_sign_in(cx);
 				} else if self.flake_picker_open {
 					self.flake_picker_open = false;
 				} else if self.page == Page::Options {
@@ -780,6 +784,9 @@ impl NixboxApp {
 	fn activate_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		match self.page {
 			Page::Packages => self.install(self.keyboard.selected, window, cx),
+			Page::Flakes if self.github != nixbox_nix::github::Gate::Open => {
+				self.continue_github_sign_in(cx);
+			}
 			Page::Flakes => {
 				if self.flake_picker_open {
 					let path = self.flake_details.as_ref().and_then(|details| {

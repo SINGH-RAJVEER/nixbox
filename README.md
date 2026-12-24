@@ -16,7 +16,7 @@ NixBox is a desktop package manager for NixOS and Home Manager, with a GUI, TUI 
 - A working Nix installation with flakes enabled.
 - A flake-based NixOS or Home Manager configuration. NixBox looks in `~/.config/nixos` unless `NIXBOX_CONFIG_DIR` changes that location.
 - `sudo` access for NixOS rebuilds.
-- An authenticated GitHub CLI session from `gh auth login` if you use the flake browser.
+- A GitHub account if you use the flake browser. NixBox offers to sign you in through your browser.
 
 ## Install
 
@@ -114,7 +114,8 @@ nixbox-cli doctor                    # check what NixBox depends on
 Flake modules work the same way:
 
 ```sh
-nixbox-cli flake search nix-index    # needs `gh auth login`
+nixbox-cli flake login               # once, to sign in to GitHub
+nixbox-cli flake search nix-index
 nixbox-cli flake info Mic92/nix-index-database
 nixbox-cli flake add Mic92/nix-index-database
 nixbox-cli flake list

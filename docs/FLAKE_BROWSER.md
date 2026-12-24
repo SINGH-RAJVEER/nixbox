@@ -4,14 +4,21 @@
 
 The Flakes tab finds GitHub repositories with a root `flake.nix`, shows repository and evaluated flake properties, and can wire a NixOS or Home Manager module or a package output into the target configuration.
 
-NixBox delegates authentication and API access to the GitHub CLI. Install `gh` and authenticate before opening the tab:
+NixBox delegates authentication and API access to the GitHub CLI.
 
-```sh
-gh auth login
-gh auth status
-```
+## Signing in
 
-The Nix package exported by this repository wraps each installed executable with `curl`, `gh`, `git`, and `nix` on `PATH`. A Cargo installation relies on those commands already being available.
+When no GitHub account is signed in, the Flakes tab offers to sign in instead of searching:
+
+1. Press `Enter` in the terminal UI, or select **Sign in with your browser** in the desktop app.
+2. NixBox shows a one-time code and opens `https://github.com/login/device`. Enter the code there.
+3. Once GitHub authorizes it, the tab runs whatever query you had typed.
+
+`Esc` (or **Cancel**) stops waiting. If no browser opens, such as over SSH, visit the address on any device. The CLI equivalent is `nixbox-cli flake login`, and signing in with `gh auth login` yourself works too: NixBox looks again each time you open the tab.
+
+An expired or revoked token is noticed when GitHub refuses a request, and brings the same prompt back. Signing in also covers creating a remote from the VCS tab.
+
+The Nix package exported by this repository wraps each installed executable with `curl`, `gh`, `git`, and `nix` on `PATH`, and `xdg-open` as a fallback for opening the browser. A Cargo installation relies on those commands already being available; without `gh` the tab says to install it.
 
 ## Search pipeline
 
