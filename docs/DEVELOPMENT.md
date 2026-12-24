@@ -19,6 +19,7 @@
 ├── flake.nix
 ├── flake.lock
 ├── devenv.nix
+├── devenv.yaml
 ├── devenv.lock
 ├── justfile
 └── .github/workflows/publish.yml
@@ -79,7 +80,7 @@ The supported development path is the pinned devenv shell:
 devenv shell
 ```
 
-`devenv.nix` defines the project's development environment, including stable Rust from nixpkgs with `rustc`, Cargo, Clippy, rustfmt, Rust Analyzer, and Rust source. No `devenv.yaml` is needed: devenv supplies its default package input and records its exact revision in the generated `devenv.lock`. The Rust source path comes from nixpkgs through the Rust module, without a separate Rust overlay input. The environment supplies Bash, `just`, and `cargo-nextest` for build and test recipes; Nix, `nixd`, and `nil` for Nix development; `nixos-rebuild` and `home-manager` for rebuild commands and the VM recipes; and Git, Jujutsu, GitHub CLI, and OpenSSH for configuration repositories and remotes. The native GUI has pkg-config, fontconfig, freetype, Vulkan, Wayland, xkbcommon, X11, and xcb, with runtime libraries on `LD_LIBRARY_PATH`. `desktop-file-validate` checks the packaged desktop entry. With direnv installed, `.envrc` can enter this environment automatically after `direnv allow`.
+`devenv.nix` defines the project's development environment, including the stable Rust toolchain with `rustc`, Cargo, Clippy, rustfmt, Rust Analyzer, and Rust source. `devenv.yaml` adds the `rust-overlay` input the toolchain comes from, and `devenv.lock` records the exact revisions. The environment supplies Bash, `just`, and `cargo-nextest` for build and test recipes; Nix, `nixd`, and `nil` for Nix development; `nixos-rebuild` and `home-manager` for rebuild commands and the VM recipes; and Git, Jujutsu, GitHub CLI, and OpenSSH for configuration repositories and remotes. The native GUI has pkg-config, fontconfig, freetype, Vulkan, Wayland, xkbcommon, X11, and xcb, with runtime libraries on `LD_LIBRARY_PATH`. `desktop-file-validate` checks the packaged desktop entry. With direnv installed, `.envrc` can enter this environment automatically after `direnv allow`.
 
 Privileged rebuilds use the host's configured sudo wrapper. The VM launcher and NixOS test driver obtain QEMU and their Python environment from the Nix derivations, so they do not require separate shell packages. Running the native GUI requires a desktop session and a working host Vulkan driver.
 
@@ -330,7 +331,7 @@ After all nightly crates publish, the workflow updates the single [NixBox Nightl
 
 Install a stable Cargo release with `cargo install nixbox --version 0.4.5`. For a nightly Cargo install, copy the exact prerelease version from the rolling page, for example `cargo install nixbox --version '=0.4.6-nightly.20261025T013000Z.123'`. Substitute `nixbox-cli` or `nixbox-tui` for either terminal interface. Pin a Nix install to a stable tag such as `github:SINGH-RAJVEER/nixbox/v0.4.5` or to a nightly tag such as `github:SINGH-RAJVEER/nixbox/nightly-20261025T013000Z.123#nixbox-cli-nightly`. Use an actual published tag when installing.
 
-The workspace denies every `pedantic` and `nursery` lint, and those sets change between Rust releases. The development shell uses nixpkgs's stable Rust packages and the release workflow installs upstream stable Rust. The shell's package versions are pinned through `devenv.lock`; use `devenv update nixpkgs` to refresh them when needed. Run rustc and Clippy from the same shell so they remain compatible.
+The workspace denies every `pedantic` and `nursery` lint, and those sets change between Rust releases. The development shell and the release workflow both use stable Rust. CI picks up a new release as soon as it is out. The shell is pinned through `devenv.lock`, so run `devenv update` to catch up once `rust-overlay` publishes the release. Run rustc and Clippy from the same shell so they remain compatible.
 
 Before merging a release into `master`, confirm the workspace version is newer than every published crate version. Publishing skips a version that already exists on crates.io.
 
