@@ -17,8 +17,8 @@ The complete shape is:
 	"tab_labels": "icons-and-names",
 	"close_button": true,
 	"dendritic_detection": true,
-	"config_migration": false,
-	"quick_install": false,
+	"config_migration": true,
+	"quick_install": true,
 	"preflight_eval": true,
 	"nix_format": {
 		"indent": "tabs",
@@ -52,8 +52,8 @@ The complete shape is:
 | `nix_format.indent` | `tabs` | Indentation for the Nix files NixBox generates. Valid values are `tabs` and `spaces`. Set it with `nixbox-cli config set nix-indent`, GUI Settings > Managed file indentation, or TUI Settings > Nix indent. See [Formatting](MANAGED_FILES.md#formatting). |
 | `nix_format.indent_width` | `4` | Spaces per level, from 1 to 8, when `indent` is `spaces`. `nixbox-cli config set nix-indent-width` sets it. The GUI offers 2, 4, and 8. |
 | `nix_format.max_blank_lines` | `1` | The most consecutive blank lines kept in generated files, from 0 to 3. `nixbox-cli config set nix-blank-lines` sets it. |
-| `config_migration` | `false` | Enable configuration migration in Experimental settings and `nixbox-cli config migrate`. |
-| `quick_install` | `false` | Add and remove packages with `nix profile` and write them to the configuration without rebuilding it. **Sync system** in the GUI and TUI, or `nixbox-cli sync`, rebuilds it later. The GUI's Quick install switch under Experimental, the `Quick install` option on the TUI's `Experimental` settings page, and `nixbox-cli config set quick-install true` or `false` control it. It applies to `nixbox-cli install` and `nixbox-cli remove` too; `--rebuild` overrides it for one command. See [Quick install](QUICK_INSTALL.md). |
+| `config_migration` | `true` | Offer the configuration migration preview in the TUI and GUI settings and `nixbox-cli config migrate`. |
+| `quick_install` | `true` | Add and remove packages with `nix profile` and write them to the configuration without rebuilding it. **Sync system** in the GUI and TUI, or `nixbox-cli sync`, rebuilds it later. The GUI's Quick install switch under Nix configuration, the `Quick install` row of the TUI settings menu, and `nixbox-cli config set quick-install true` or `false` control it. It applies to `nixbox-cli install` and `nixbox-cli remove` too; `--rebuild` overrides it for one command. See [Quick install](QUICK_INSTALL.md). |
 | `preflight_eval` | `true` | Dry-run the build of a flake configuration before switching it, so evaluation errors stop the rebuild before anything is built or activated. A full flake update also checks the new lock first and restores the old one when the check fails. Package profile updates and VM builds skip the check. `nixbox-cli config set preflight-eval true` or `false` controls it. See [Before a rebuild](REBUILD_FAILURES.md#before-a-rebuild). |
 | `telemetry.enabled` | `true` for fresh installs | Master switch. Off stops all collection and preserves the category choices. Existing settings that are off or lack telemetry settings stay off. |
 | `telemetry.app_starts` | `true` | Count launches by release, interface, OS, and CPU architecture. |
@@ -95,7 +95,7 @@ The configuration root determines these paths:
 
 If `<root>/configuration.nix` does not exist and `nixos_main_file` is unset, NixBox uses `/etc/nixos/configuration.nix`. The profile modules stay under the configuration root.
 
-The generated package, flake and settings modules of earlier releases, such as `nixbox-home-packages.nix` and `nixbox-home-settings.nix`, are [folded into the main files on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been removed. Set `config_migration` to `true` before opening a legacy configuration to use the verified preview instead of the automatic upgrade.
+The generated package, flake and settings modules of earlier releases, such as `nixbox-home-packages.nix` and `nixbox-home-settings.nix`, are [folded into the main files on startup](MANAGED_FILES.md#upgrading-existing-configurations), then deleted after their imports have been removed. The automatic upgrade runs whatever `config_migration` is set to. If it fails while the setting is on, the TUI and GUI still open and show the reason, so you can inspect the plan.
 
 `<root>/nixbox-home-overrides.nix` and `<root>/nixbox-system-overrides.nix` are current generated modules, not legacy ones. NixBox creates one the first time a [rebuild recovery](REBUILD_FAILURES.md) action pins a package to an earlier nixpkgs or gives it priority in a file collision, and imports it from the target's main file. It holds only those pins and priorities, and neither the startup fold nor configuration migration folds or deletes it. Removing a package drops its entry. To remove an emptied module, delete it and its import line. See [Package overrides](MANAGED_FILES.md#package-overrides).
 

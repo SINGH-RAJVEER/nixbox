@@ -333,6 +333,11 @@ impl NixboxApp {
 				Ok(choices) => (choices, None),
 				Err(error) => (Vec::new(), Some(error.to_string())),
 			};
+		let status = session
+			.engine
+			.upgrade_error
+			.clone()
+			.unwrap_or_else(|| format!("{managed} managed, {external} external."));
 		let mut app = Self {
 			configuration_choices,
 			configuration_diagnostic,
@@ -343,7 +348,7 @@ impl NixboxApp {
 			repository,
 			session,
 			page: Page::Packages,
-			status: format!("{managed} managed, {external} external.").into(),
+			status: status.into(),
 			runtime,
 			search_input,
 			results: Vec::new(),
@@ -1837,6 +1842,8 @@ pub(crate) mod tests {
 		cx.update(gpui_kit::init);
 		cx.update(super::bind_keys);
 		// A real flake would start an async preflight on the undriven runtime.
+		// No test may reach the host's real Nix profile.
+		config.quick_install = false;
 		config.config_dir.get_or_insert_with(|| {
 			std::env::temp_dir().join(format!("nixbox-gui-test-{}", std::process::id()))
 		});

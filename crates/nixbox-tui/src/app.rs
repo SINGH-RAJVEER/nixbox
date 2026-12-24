@@ -71,7 +71,6 @@ pub(crate) enum SettingsPage {
 	TelemetryPreview,
 	Configurations,
 	NixIndent,
-	Experimental,
 	Migration,
 	Shortcuts,
 }
@@ -258,7 +257,9 @@ impl App {
 			.iter()
 			.position(|t| t.name == engine.config.theme)
 			.unwrap_or(0);
-		let status = if external == 0 {
+		let status = if let Some(error) = &engine.upgrade_error {
+			error.clone()
+		} else if external == 0 {
 			format!("{} packages tracked.", managed)
 		} else {
 			format!("{} managed  ·  {} external.", managed, external)
@@ -614,7 +615,11 @@ pub(crate) mod tests {
 
 	pub(crate) fn test_app() -> App {
 		App::new(
-			Config::default(),
+			// No test may reach the host's real Nix profile.
+			Config {
+				quick_install: false,
+				..Config::default()
+			},
 			Manifest::default(),
 			Manifest::default(),
 			Vec::new(),

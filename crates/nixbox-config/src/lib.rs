@@ -226,10 +226,10 @@ pub struct Config {
 	pub dendritic_detection: bool,
 	/// Add and remove packages with `nix profile` straight away, writing them
 	/// to the configuration but leaving the rebuild for an explicit sync.
-	#[serde(default)]
+	#[serde(default = "default_quick_install")]
 	pub quick_install: bool,
-	/// Enable the experimental configuration migration preview.
-	#[serde(default)]
+	/// Offer the preview that maps and tidies the whole configuration.
+	#[serde(default = "default_config_migration")]
 	pub config_migration: bool,
 	/// Evaluate the configuration before a switch, so evaluation errors stop
 	/// it before anything is built or activated.
@@ -300,6 +300,14 @@ fn default_close_button() -> bool {
 	true
 }
 
+fn default_quick_install() -> bool {
+	true
+}
+
+fn default_config_migration() -> bool {
+	true
+}
+
 fn default_preflight_eval() -> bool {
 	true
 }
@@ -318,8 +326,8 @@ impl Default for Config {
 			tab_labels: TabLabels::default(),
 			close_button: default_close_button(),
 			dendritic_detection: default_dendritic_detection(),
-			quick_install: false,
-			config_migration: false,
+			quick_install: default_quick_install(),
+			config_migration: default_config_migration(),
 			preflight_eval: default_preflight_eval(),
 			run: RunOptions::default(),
 			gui_shortcuts: BTreeMap::new(),

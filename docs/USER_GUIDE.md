@@ -160,8 +160,8 @@ The settings UI changes these values:
 - `Channel` selects `nixpkgs-26.05` or `nixpkgs-unstable` for live-search fallback.
 - `Usage data` has a master switch, independent options for app starts and rebuild outcomes, and an offline example. Fresh installs count app starts by default. Rebuild outcomes require enabling their option. Choose Off to stop all collection. During a repository operation, Ctrl-S opens this page directly.
 - `Shortcuts` opens a read-only list of the terminal key bindings, grouped by tab and limited to the current input mode. `Up` and `Down` scroll it; `Esc` returns to the settings menu.
-- In Experimental, enable **Configuration migration**, open **Preview configuration migration**, and review the tree. Choose **Verify preview**, then **Migrate and rebuild** for the selected install target.
-- `Experimental` holds features that may change or go away. `Enter` on its `Quick install` option turns [quick install](QUICK_INSTALL.md) on or off. Package changes then go to your profile with `nix profile` and into the configuration, and the rebuild waits for Sync system.
+- `Quick install` turns [quick install](QUICK_INSTALL.md) on or off with `Enter`. It is on by default: package changes go to your profile with `nix profile` and into the configuration, and the rebuild waits for Sync system.
+- `Migration` turns configuration migration on or off with `Enter`. With it on, `Preview` opens the tree. Review it, choose **Verify preview**, then **Migrate and rebuild** for the selected install target.
 - `Nix indent` selects tabs or 2, 4, or 8 spaces for generated Nix code, including new profile and Home Manager PATH imports. Other widths and the blank-line limit are set with `nixbox-cli config`.
 
 Path overrides are valid settings but are not editable in the TUI. Edit `settings.json` directly to set them.

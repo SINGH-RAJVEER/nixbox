@@ -2,7 +2,7 @@
 
 NixBox is a desktop package manager for NixOS and Home Manager, with a GUI, TUI and a CLI over the same engine.
 
-![NixBox desktop GUI browsing GitHub flakes in the Dracula theme](assets/screenshots/gui-flakes.png)
+![NixBox desktop GUI browsing GitHub flakes in the Dracula theme](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/gui-flakes.png)
 
 ## Screenshots
 
@@ -12,25 +12,25 @@ The GUI and the terminal UI share six themes: default, Dracula, Gruvbox, Nord, C
 
 | Package search (default) | Installed packages (Gruvbox) |
 | ------------------------ | ---------------------------- |
-| ![Searching nixpkgs for ripgrep](assets/screenshots/gui-search.png) | ![Packages managed by NixBox](assets/screenshots/gui-installed.png) |
+| ![Searching nixpkgs for ripgrep](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/gui-search.png) | ![Packages managed by NixBox](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/gui-installed.png) |
 
 | NixOS settings (Nord) | Version control (Catppuccin) |
 | --------------------- | ---------------------------- |
-| ![NixOS settings overview](assets/screenshots/gui-nixos.png) | ![Reviewing a configuration diff](assets/screenshots/gui-vcs.png) |
+| ![NixOS settings overview](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/gui-nixos.png) | ![Reviewing a configuration diff](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/gui-vcs.png) |
 
 | Settings (Monokai) |
 | ------------------ |
-| ![NixBox settings page](assets/screenshots/gui-settings.png) |
+| ![NixBox settings page](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/gui-settings.png) |
 
 ### Terminal UI
 
 | Package search (Gruvbox) | GitHub flakes (Catppuccin) |
 | ------------------------ | -------------------------- |
-| ![Searching nixpkgs in the terminal](assets/screenshots/tui-search.png) | ![Browsing a flake's outputs in the terminal](assets/screenshots/tui-flakes.png) |
+| ![Searching nixpkgs in the terminal](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/tui-search.png) | ![Browsing a flake's outputs in the terminal](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/tui-flakes.png) |
 
 | Installed packages (Nord) | Version control (Dracula) |
 | ------------------------- | ------------------------- |
-| ![Installed packages in the terminal](assets/screenshots/tui-installed.png) | ![Reviewing a configuration diff in the terminal](assets/screenshots/tui-vcs.png) |
+| ![Installed packages in the terminal](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/tui-installed.png) | ![Reviewing a configuration diff in the terminal](https://raw.githubusercontent.com/SINGH-RAJVEER/nixbox/master/assets/screenshots/tui-vcs.png) |
 
 ## What it does
 
@@ -129,8 +129,9 @@ Install the CLI separately with `nix profile add github:SINGH-RAJVEER/nixbox#nix
 
 ```sh
 nixbox-cli search ripgrep            # search the configured channel
-nixbox-cli install ripgrep           # add it, wire the import, rebuild
-nixbox-cli remove ripgrep            # drop it and rebuild
+nixbox-cli install ripgrep           # add it to the configuration and your profile
+nixbox-cli remove ripgrep            # drop it from both
+nixbox-cli sync                      # rebuild to activate quick-installed changes
 nixbox-cli list                      # what NixBox manages
 nixbox-cli scan                      # packages you declared by hand
 nixbox-cli migrate htop              # move one of them into the managed file

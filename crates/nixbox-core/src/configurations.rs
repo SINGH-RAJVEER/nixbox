@@ -96,6 +96,21 @@ impl Engine {
 		match Self::with_config(config.clone()) {
 			Ok(engine) => Ok(engine),
 			Err(error) => {
+				// With migration on, a failed upgrade still opens the app so
+				// the preview can show what is in the way.
+				if config.config_migration
+					&& Self::resolve_config(config.clone())
+						.is_ok_and(|resolved| crate::config_migration::pending(&resolved))
+					&& let Ok(mut engine) = Self::open(config.clone(), false)
+				{
+					// A status line cuts long text off, so the cause goes first.
+					let causes: Vec<_> = error.chain().skip(1).map(ToString::to_string).collect();
+					engine.upgrade_error = Some(format!(
+						"Migration failed, edits are refused: {}",
+						causes.join(": ")
+					));
+					return Ok(engine);
+				}
 				if !config.dendritic_detection
 					|| Layout::inspect(&config.config_root())?.is_none()
 					|| Layout::select_output(

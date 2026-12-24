@@ -29,8 +29,8 @@ use crate::state::PersistedState;
 /// Nix's caches.
 const EVALUATION_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Why every entry point refuses while the experimental setting is off.
-const DISABLED: &str = "configuration migration is experimental; turn it on under Settings > Experimental or with `nixbox-cli config set config-migration true`";
+/// Why every entry point refuses while the setting is off.
+const DISABLED: &str = "configuration migration is turned off; turn it on in Settings or with `nixbox-cli config set config-migration true`";
 
 /// Directory names never copied into a verification tree.
 const SKIPPED: [&str; 6] = [
@@ -53,6 +53,13 @@ fn legacy_pending(config: &Config, target: Target) -> bool {
 	.any(|path| path.symlink_metadata().is_ok())
 		|| target == Target::HomeManager
 			&& config.home_integration_file().symlink_metadata().is_ok()
+}
+
+/// Whether either target still has generated files from an older release.
+pub(crate) fn pending(config: &Config) -> bool {
+	[Target::HomeManager, Target::NixosSystem]
+		.into_iter()
+		.any(|target| legacy_pending(config, target))
 }
 
 pub(crate) fn ensure_adopted(config: &Config, target: Target) -> Result<()> {
@@ -784,5 +791,23 @@ mod tests {
 				.changes
 				.is_empty()
 		);
+	}
+
+	#[test]
+	fn a_failed_upgrade_still_opens_an_interface_but_refuses_edits() {
+		let dir = crate::tests::temp_dir("migration-fallback");
+		let mut config = dir.config();
+		let target = Target::NixosSystem;
+		let edited = "{ ... }: { services.openssh.enable = true; }";
+		fs::write(config.main_file_for(target), "{ ... }: {}").unwrap();
+		fs::write(config.legacy_settings_file_for(target), edited).unwrap();
+		config.config_migration = true;
+		assert!(crate::Engine::with_config(config.clone()).is_err());
+		let engine = crate::Engine::for_interface(config.clone()).unwrap();
+		let shown = engine.upgrade_error.as_deref().unwrap();
+		assert!(shown.contains("unrecognised edits"), "{shown}");
+		assert!(ensure_adopted(&engine.config, target).is_err());
+		config.config_migration = false;
+		assert!(crate::Engine::for_interface(config).is_err());
 	}
 }
