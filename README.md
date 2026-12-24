@@ -1,6 +1,32 @@
-# NixBox
+<p align="center"><img src="assets/nixbox.svg" width="84" alt="NixBox logo"></p>
 
-NixBox is a desktop package manager for NixOS and Home Manager, with a terminal UI and a plain command line over the same engine. It searches the nixpkgs revision locked by your configuration, writes selected packages into generated Nix modules, imports those modules into your configuration, and runs the matching rebuild command. After `nixbox-cli profile setup`, installs and removals update an independent package profile instead, without rebuilding.
+<h1 align="center">NixBox</h1>
+
+<p align="center"><strong>A package manager for NixOS and Home Manager.</strong><br>
+Find packages, manage them in your Nix configuration, and follow each rebuild from one place.</p>
+
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#stable-and-nightly">Stable &amp; Nightly</a> · <a href="docs/GUI.md">GUI guide</a> · <a href="docs/README.md">Docs</a></p>
+
+## Quick start
+
+On Linux with Nix and flakes enabled, try the desktop app without installing it:
+
+```sh
+nix run github:SINGH-RAJVEER/nixbox/v0.5.5#nixbox
+```
+
+The GUI, terminal UI, and CLI use the same engine, so you can browse in the app, manage packages from the terminal, or script the same workflow.
+
+| Interface | When to use it |
+| --- | --- |
+| [Desktop GUI](docs/GUI.md) | Browse nixpkgs, review installed packages, and keep an eye on the rebuild queue. |
+| [Terminal UI](docs/TERMINAL_APPS.md) | Use a keyboard-driven interface without leaving the terminal. |
+| [CLI](#cli) | Script and repeat package operations with `nixbox-cli` or `nb`. |
+
+## Stable and Nightly
+
+- [Stable releases](https://github.com/SINGH-RAJVEER/nixbox/releases/latest) are the default starting point.
+- [Nightly](https://github.com/SINGH-RAJVEER/nixbox/releases/tag/nightly) previews upcoming changes. Use the exact timestamped build and installation commands on that page.
 
 ![NixBox desktop GUI browsing GitHub flakes in the Dracula theme](assets/screenshots/gui-flakes.png)
 
@@ -64,7 +90,7 @@ On Linux, install the desktop GUI from the flake to get its native libraries and
 nix profile install github:SINGH-RAJVEER/nixbox
 ```
 
-The CLI is a separate installation. Installing the GUI does not provide terminal commands, and installing the TUI provides only `nixbox`; the CLI package provides only `nixbox-cli`. No package includes both interfaces or intercepts terminal commands. The GUI's Settings > Terminal applications shows flake installation commands for the TUI and CLI. See [Terminal applications](docs/TERMINAL_APPS.md).
+The CLI is a separate installation. Installing the GUI does not provide terminal commands, and installing the TUI provides only `nixbox`; the CLI package provides `nixbox-cli` and its `nb` alias. No package includes both interfaces or intercepts terminal commands. The GUI's Settings > Terminal applications shows flake installation commands for the TUI and CLI. See [Terminal applications](docs/TERMINAL_APPS.md).
 
 The GUI is also published to crates.io. Its default Cargo installation is a small launcher that runs the matching flake package, so it needs Nix with flakes enabled but no graphics development libraries:
 
