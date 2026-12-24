@@ -231,6 +231,10 @@ pub struct Config {
 	/// Offer the preview that maps and tidies the whole configuration.
 	#[serde(default = "default_config_migration")]
 	pub config_migration: bool,
+	/// Which one-time changes of default this file has taken. Files saved
+	/// before 0.6.0 have none.
+	#[serde(default)]
+	pub defaults_revision: u8,
 	/// Evaluate the configuration before a switch, so evaluation errors stop
 	/// it before anything is built or activated.
 	#[serde(default = "default_preflight_eval")]
@@ -278,6 +282,18 @@ pub struct Config {
 	pub legacy_home_module: bool,
 }
 
+impl Config {
+	/// Nightlies saved both settings as off while they were experimental, so
+	/// an older file takes the new defaults once. Later choices are kept.
+	pub(crate) fn adopt_defaults(&mut self) {
+		if self.defaults_revision < DEFAULTS_REVISION {
+			self.quick_install = default_quick_install();
+			self.config_migration = default_config_migration();
+			self.defaults_revision = DEFAULTS_REVISION;
+		}
+	}
+}
+
 /// Every theme name `theme` accepts.
 ///
 /// The palettes themselves belong to the front-end that draws them, but the
@@ -299,6 +315,9 @@ fn default_theme() -> String {
 fn default_close_button() -> bool {
 	true
 }
+
+/// Revision 1 turned quick install and configuration migration on.
+const DEFAULTS_REVISION: u8 = 1;
 
 fn default_quick_install() -> bool {
 	true
@@ -328,6 +347,7 @@ impl Default for Config {
 			dendritic_detection: default_dendritic_detection(),
 			quick_install: default_quick_install(),
 			config_migration: default_config_migration(),
+			defaults_revision: DEFAULTS_REVISION,
 			preflight_eval: default_preflight_eval(),
 			run: RunOptions::default(),
 			gui_shortcuts: BTreeMap::new(),
