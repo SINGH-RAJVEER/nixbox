@@ -2,6 +2,36 @@
 
 NixBox is a desktop package manager for NixOS and Home Manager, with a terminal UI and a plain command line over the same engine. It searches the nixpkgs revision locked by your configuration, writes selected packages into generated Nix modules, imports those modules into your configuration, and runs the matching rebuild command. After `nixbox-cli profile setup`, installs and removals update an independent package profile instead, without rebuilding.
 
+![NixBox desktop GUI browsing GitHub flakes in the Dracula theme](assets/screenshots/gui-flakes.png)
+
+## Screenshots
+
+The GUI and the terminal UI share six themes: default, Dracula, Gruvbox, Nord, Catppuccin, and Monokai.
+
+### Desktop GUI
+
+| Package search (default) | Installed packages (Gruvbox) |
+| ------------------------ | ---------------------------- |
+| ![Searching nixpkgs for ripgrep](assets/screenshots/gui-search.png) | ![Packages managed by NixBox](assets/screenshots/gui-installed.png) |
+
+| NixOS settings (Nord) | Version control (Catppuccin) |
+| --------------------- | ---------------------------- |
+| ![NixOS settings overview](assets/screenshots/gui-nixos.png) | ![Reviewing a configuration diff](assets/screenshots/gui-vcs.png) |
+
+| Settings (Monokai) |
+| ------------------ |
+| ![NixBox settings page](assets/screenshots/gui-settings.png) |
+
+### Terminal UI
+
+| Package search (Gruvbox) | GitHub flakes (Catppuccin) |
+| ------------------------ | -------------------------- |
+| ![Searching nixpkgs in the terminal](assets/screenshots/tui-search.png) | ![Browsing a flake's outputs in the terminal](assets/screenshots/tui-flakes.png) |
+
+| Installed packages (Nord) | Version control (Dracula) |
+| ------------------------- | ------------------------- |
+| ![Installed packages in the terminal](assets/screenshots/tui-installed.png) | ![Reviewing a configuration diff in the terminal](assets/screenshots/tui-vcs.png) |
+
 ## What it does
 
 - Builds and caches a searchable package catalog from the direct `nixpkgs` input in your configuration's `flake.lock`.
