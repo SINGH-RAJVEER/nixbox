@@ -11,7 +11,7 @@ gh auth login
 gh auth status
 ```
 
-The Nix package exported by this repository wraps each installed executable with `gh`, `git`, and `nix` on `PATH`. A Cargo installation relies on those commands already being available.
+The Nix package exported by this repository wraps each installed executable with `curl`, `gh`, `git`, and `nix` on `PATH`. A Cargo installation relies on those commands already being available.
 
 ## Search pipeline
 
@@ -33,6 +33,14 @@ The owner search runs only when the query is a valid GitHub login, and the topic
 Text fragments are also scanned for `github:<owner>/<repository>` references whose name or owner matches the query. This lets consumer configurations point NixBox toward the upstream project flake, and counts how many of them use it. Branch or path suffixes after the first owner and repository segments are discarded.
 
 Code-search hits and references arrive by name alone, so a second GraphQL request looks them up. For every repository, the searches and the lookup report its current name, stars, fork and archived state, whether `flake.nix` exists at the root of the default branch, and the default branch's `HEAD` commit. Candidates are keyed by that current name, so a reference to a renamed repository such as `LnL7/nix-darwin` merges into `nix-darwin/nix-darwin` instead of listing twice. Repositories without a root `flake.nix` are dropped before they cost an evaluation.
+
+## OmniFlake fallback
+
+When no result matches the query by repository name, owner, package or module, NixBox searches the [OmniFlake](https://github.com/fzakaria/omniflake) index by repository name and owner. The five closest matches that GitHub search has not already tried are looked up and evaluated like any other candidate. A search that GitHub answers never touches the index.
+
+The index is downloaded with `curl` the first time it is needed, about 1.8 MB compressed. Only its `owner/repo` list is kept, in `nixbox/omniflake-repos.txt` under the user cache directory (about 450 KB), for a day. A stale list is used when a refresh fails. If there is none, the search returns GitHub's results and logs a warning. The download stops after 10 seconds. Nothing is held in memory between searches.
+
+The index lists GitHub repositories, so it does not add flakes that are published only as tarballs or on other hosts.
 
 ## Ranking
 
@@ -70,7 +78,7 @@ The evaluated outputs are grouped by family: packages for the current system (wi
 
 Input detection is textual: it reads identifier-like names from the first balanced block after `inputs`, so unusual input construction can be missed. Package and module detection comes from pure evaluation of the locked GitHub revision. Output labels combine those evaluated package and module results with top-level attribute names for `overlays`, `devShells`, `apps`, and `formatter`.
 
-Search results and details remain in memory only. NixBox does not clone repositories or persist flake-browser results.
+Search results and details remain in memory only. NixBox does not clone repositories or persist flake-browser results. The one thing kept on disk is the OmniFlake repository list described above.
 
 ## Output installation
 
@@ -171,7 +179,7 @@ The installer reads the root attribute set of `flake.nix` with a small scanner t
 - Only root `flake.nix` files qualify.
 - Module inspection lists attributes under `nixosModules`, `homeManagerModules`, and `homeModules`; it does not evaluate each module's configuration options or guarantee it will work without further settings.
 - `apps`, `devShells`, overlays, and formatters are shown as output categories but cannot be added to `home.packages`, `environment.systemPackages`, or module imports through this picker.
-- Search and metadata use GitHub API quota from the authenticated `gh` account: one code search, which GitHub limits to 10 a minute, and two GraphQL requests per search.
+- Search and metadata use GitHub API quota from the authenticated `gh` account: one code search, which GitHub limits to 10 a minute, and two GraphQL requests per search. A search that falls back to OmniFlake makes one more GraphQL request.
 - Package inspection evaluates only `packages.<current-system>` and rejects entries whose `type` is not `derivation`.
-- A search ends once its slowest evaluation settles or the 20-second wait runs out, so an uncached search takes about 25 seconds in total even though the front-ends show results earlier. Candidates whose evaluation fails are omitted instead of reported individually.
+- A search ends once its slowest evaluation settles or the 20-second wait runs out, so an uncached search takes about 25 seconds in total even though the front-ends show results earlier. The OmniFlake fallback runs after that, adding its download and another evaluation wait. Candidates whose evaluation fails are omitted instead of reported individually.
 - Root-flake mutation is not transactional and has no automatic backup or rollback.
