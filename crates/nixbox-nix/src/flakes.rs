@@ -1445,7 +1445,13 @@ fn output_entries(inspection: &FlakeInspection) -> Vec<FlakeOutputEntry> {
 		if !has_entries
 			&& !matches!(
 				name.as_str(),
-				"outPath" | "lastModified" | "lastModifiedDate" | "rev" | "shortRev" | "narHash"
+				"outPath"
+					| "lastModified"
+					| "lastModifiedDate"
+					| "rev" | "shortRev"
+					| "narHash" | "_type"
+					| "inputs" | "outputs"
+					| "sourceInfo"
 			) {
 			entries.push(FlakeOutputEntry {
 				path: name.clone(),
