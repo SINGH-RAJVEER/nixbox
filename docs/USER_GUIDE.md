@@ -4,11 +4,7 @@
 
 NixBox expects a flake-based configuration and a working `nix` command. By default it treats `~/.config/nixos` as the configuration root, reads `flake.nix` and `flake.lock` there, uses `home.nix` for Home Manager, and prefers a local `configuration.nix` for NixOS. If the configuration root is elsewhere, choose it in GUI Settings, run `nixbox-cli config set config-dir <path>`, or set `NIXBOX_CONFIG_DIR`, which overrides the saved location.
 
-The flake browser calls the GitHub API through `gh`. Run this once before using that tab:
-
-```sh
-gh auth login
-```
+The flake browser calls the GitHub API through `gh`. If you are not signed in, the Flakes tab offers to do it: press `Enter`, then enter the code it shows in your browser. See [Signing in](FLAKE_BROWSER.md#signing-in).
 
 NixOS changes run through `sudo nixos-rebuild switch`, so the active terminal must be able to complete the sudo prompt.
 
@@ -184,7 +180,7 @@ Each control shows its key, or the reason it cannot run: queued operations or a 
 
 Press `p` to push. Enter an explicit Git branch or JJ bookmark, press `Enter`, and confirm with `y`. For JJ, `Ctrl-B` enables creating or fast-forwarding the `nixbox` bookmark to the last nonempty committed change and fills in the name `nixbox`, the only name it may push. Divergent history is refused, and push never force-pushes.
 
-When no origin exists and the configuration is the repository root, the GitHub remote controls appear. Press `h`, enter an explicit `OWNER/NAME`, toggle visibility with `Ctrl-V` (private each time the form opens), press `Enter`, and confirm with `y` to create the repository with `gh` and add it as origin. This never commits or pushes. Authenticate with `gh auth login` beforehand.
+When no origin exists and the configuration is the repository root, the GitHub remote controls appear. Press `h`, enter an explicit `OWNER/NAME`, toggle visibility with `Ctrl-V` (private each time the form opens), press `Enter`, and confirm with `y` to create the repository with `gh` and add it as origin. This never commits or pushes. Sign in to GitHub beforehand, from the Flakes tab or with `gh auth login`.
 
 `n` or `Esc` cancels a confirmation. `Esc` closes a form; with no form open it quits, like other tabs. `Tab` and `Shift-Tab` switch tabs and keep the current form and message. Repository subprocesses run on a worker and every action ends with a fresh review. While one runs, the result line shows a spinner, and tab navigation, controls, and exit keys wait for completion, so the TUI cannot start a conflicting configuration change. Operations do not have a cancellation or timeout control. Within VCS, `Ctrl-S` does not open settings.
 

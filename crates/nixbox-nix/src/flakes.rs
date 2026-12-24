@@ -1,3 +1,4 @@
+use crate::github::{self, AccessError};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -439,7 +440,7 @@ struct Repository {
 }
 
 /// Searches GitHub for flakes at the root of their repositories.
-/// Authentication is delegated to the user's existing `gh auth login` session.
+/// Authentication is delegated to `gh`; see [`crate::github`] for signing in.
 ///
 /// A query naming a repository, as `owner/repo`, `github:owner/repo` or a
 /// GitHub URL, puts that repository first and searches for its name.
@@ -1645,12 +1646,13 @@ async fn gh_api(args: Vec<String>) -> Result<Vec<u8>> {
 		.kill_on_drop(true)
 		.output()
 		.await
-		.context("invoking `gh api` (run `gh auth login` to enable flake browsing)")?;
+		.map_err(github::spawn_error)?;
 	if !output.status.success() {
-		bail!(
-			"GitHub API request failed: {}",
-			String::from_utf8_lossy(&output.stderr).trim()
-		);
+		let stderr = String::from_utf8_lossy(&output.stderr);
+		if github::rejected(output.status.code(), &stderr) {
+			return Err(AccessError::SignedOut.into());
+		}
+		bail!("GitHub API request failed: {}", stderr.trim());
 	}
 	Ok(output.stdout)
 }
@@ -1673,15 +1675,18 @@ async fn gh_graphql(query: &str, variables: &[(String, String)]) -> Result<serde
 		.kill_on_drop(true)
 		.output()
 		.await
-		.context("invoking `gh api graphql` (run `gh auth login` to enable flake browsing)")?;
+		.map_err(github::spawn_error)?;
 	let mut response: serde_json::Value =
 		serde_json::from_slice(&output.stdout).unwrap_or_default();
 	match response.get_mut("data").map(serde_json::Value::take) {
 		Some(data) if !data.is_null() => Ok(data),
-		_ => bail!(
-			"GitHub GraphQL request failed: {}",
-			String::from_utf8_lossy(&output.stderr).trim()
-		),
+		_ => {
+			let stderr = String::from_utf8_lossy(&output.stderr);
+			if github::rejected(output.status.code(), &stderr) {
+				return Err(AccessError::SignedOut.into());
+			}
+			bail!("GitHub GraphQL request failed: {}", stderr.trim());
+		}
 	}
 }
 

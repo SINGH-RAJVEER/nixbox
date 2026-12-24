@@ -1,7 +1,7 @@
 //! `nixbox-cli flake` — browse and manage flake modules.
 //!
 //! Searching and inspecting go through the GitHub API via `gh`, so they need
-//! an authenticated `gh auth login`. Adding and removing only touch local
+//! a sign-in, which `flake login` runs. Adding and removing only touch local
 //! files.
 
 use std::process::ExitCode;
@@ -11,6 +11,7 @@ use clap::Subcommand;
 use nixbox_config::Target;
 use nixbox_core::{Op, flake_choices};
 use nixbox_nix::flakes::{FlakeDetails, FlakeHit, fetch_flake_details, search_flakes};
+use nixbox_nix::github::{AccessError, INSTALL_HINT, access_error};
 use nixbox_nix::manifest::FlakeOutput;
 use nixbox_nix::wiring::attr_name;
 use serde::Serialize;
@@ -23,6 +24,9 @@ use crate::render;
 
 #[derive(Subcommand, Debug)]
 pub enum Action {
+	/// Sign in to GitHub in your browser, for search, info, and add.
+	Login,
+
 	/// Search GitHub for flakes.
 	Search {
 		/// Words to match.
@@ -83,6 +87,7 @@ pub enum Action {
 
 pub async fn run(action: &Action, global: &GlobalArgs) -> Result<ExitCode> {
 	match action {
+		Action::Login => login().await,
 		Action::Search { query, limit } => search(&query.join(" "), *limit, global).await,
 		Action::Info { repo } => info(repo, global).await,
 		Action::List => list(global),
@@ -158,6 +163,35 @@ async fn migrate(
 	.await
 }
 
+/// Hands the terminal to `gh`, which prompts and opens the browser itself.
+async fn login() -> Result<ExitCode> {
+	let status = tokio::process::Command::new("gh")
+		.args(["auth", "login", "--web", "--hostname", "github.com"])
+		.status()
+		.await;
+	match status {
+		Ok(status) if status.success() => Ok(ExitCode::SUCCESS),
+		Ok(_) => Ok(ExitCode::FAILURE),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+			bail!("{}. {INSTALL_HINT}", AccessError::Missing)
+		}
+		Err(error) => Err(error.into()),
+	}
+}
+
+/// Says how to get past a GitHub access problem.
+fn with_access_hint(error: anyhow::Error) -> anyhow::Error {
+	match access_error(&error) {
+		Some(AccessError::SignedOut) => {
+			anyhow::anyhow!("{error}; run `nixbox-cli flake login`")
+		}
+		Some(AccessError::Missing) => {
+			anyhow::anyhow!("{error}; install it, such as with `nixbox-cli install gh`")
+		}
+		None => error,
+	}
+}
+
 #[derive(Serialize)]
 struct HitRow {
 	repo: String,
@@ -167,7 +201,8 @@ struct HitRow {
 
 async fn search(query: &str, limit: usize, global: &GlobalArgs) -> Result<ExitCode> {
 	let rows: Vec<HitRow> = search_flakes(query)
-		.await?
+		.await
+		.map_err(with_access_hint)?
 		.into_iter()
 		.take(limit)
 		.map(|hit| HitRow {
@@ -479,7 +514,9 @@ async fn details_for(repo: &str) -> Result<FlakeDetails> {
 	if parts.len() != 2 || parts.iter().any(|part| part.is_empty()) {
 		bail!("`{repo}` is not a repository. Use `owner/repo`.");
 	}
-	fetch_flake_details(&FlakeHit::for_repo(trimmed).await?).await
+	async { fetch_flake_details(&FlakeHit::for_repo(trimmed).await?).await }
+		.await
+		.map_err(with_access_hint)
 }
 
 fn join_or_dash(values: &[String]) -> String {
