@@ -1426,9 +1426,12 @@ fn output_entries(inspection: &FlakeInspection) -> Vec<FlakeOutputEntry> {
 				"outPath"
 					| "lastModified"
 					| "lastModifiedDate"
-					| "rev" | "shortRev"
-					| "narHash" | "_type"
-					| "inputs" | "outputs"
+					| "rev"
+					| "shortRev"
+					| "narHash"
+					| "_type"
+					| "inputs"
+					| "outputs"
 					| "sourceInfo"
 			) {
 			entries.push(FlakeOutputEntry {
