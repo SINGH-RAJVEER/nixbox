@@ -39,8 +39,9 @@ const ARCHIVED_PENALTY: i64 = 200;
 /// its outputs unknown. The evaluation itself carries on.
 const SEARCH_EVALUATION_WAIT: Duration = Duration::from_secs(20);
 /// How long opening a hit, or naming a repository to the CLI, waits on its
-/// evaluation. Large repositories take minutes to download.
-const DETAIL_EVALUATION_WAIT: Duration = Duration::from_secs(300);
+/// evaluation. It outlasts `EVALUATION_LIMIT`, so a view does not report a
+/// failure while its evaluation is still running.
+const DETAIL_EVALUATION_WAIT: Duration = Duration::from_secs(660);
 /// Stops an evaluation that hangs, download included.
 const EVALUATION_LIMIT: Duration = Duration::from_secs(600);
 /// `nix` processes running at once across every search.
@@ -105,6 +106,19 @@ impl FlakeOutputEntry {
 }
 
 impl FlakeHit {
+	/// Fills in a hit the search gave up waiting for, once its details are in.
+	pub fn settle(&mut self, details: &FlakeDetails) {
+		self.packages.clone_from(&details.packages);
+		self.modules.clone_from(&details.modules);
+		self.nixos_module.clone_from(&details.nixos_module);
+		self.home_manager_module
+			.clone_from(&details.home_manager_module);
+		self.system.clone_from(&details.system);
+		self.outputs.clone_from(&details.outputs);
+		self.output_entries.clone_from(&details.output_entries);
+		self.evaluated = true;
+	}
+
 	/// A hit for `flake.nix` in the root of `owner/repo`, for when the user
 	/// names a repository outright instead of searching for one.
 	///
@@ -147,7 +161,8 @@ impl FlakeHit {
 	/// A hit for a flake whose evaluation outlasted the search, kept so a
 	/// large repository is not silently replaced by smaller, less relevant
 	/// ones.
-	fn unevaluated(
+	#[must_use]
+	pub fn unevaluated(
 		repo: String,
 		repo_url: String,
 		match_fragment: Option<String>,
@@ -1650,13 +1665,13 @@ mod tests {
 	use tokio::time::timeout;
 
 	use super::{
-		BranchRef, Candidate, EvaluatedOutputs, Evaluation, EvaluationPending, FlakeInspection,
-		FlakePackage, GitObject, GitTarget, MAX_FLAKE_CANDIDATES, RESERVED_CODE_CANDIDATES,
-		RepositoryNode, Sighting, best_output_score, classify_inputs, classify_output_names,
-		compact_fragment, evaluated_score, github_references, initial_score, insert_candidate,
-		inspect_flake, inspection_from_evaluation, is_project, lock_evaluations, output_entries,
-		output_name_score, pending_hit, ranked_hits, repository_name_score, repository_reference,
-		repository_searches, select_candidates,
+		BranchRef, Candidate, EvaluatedOutputs, Evaluation, EvaluationPending, FlakeDetails,
+		FlakeHit, FlakeInspection, FlakePackage, GitObject, GitTarget, MAX_FLAKE_CANDIDATES,
+		RESERVED_CODE_CANDIDATES, RepositoryNode, Sighting, best_output_score, classify_inputs,
+		classify_output_names, compact_fragment, evaluated_score, github_references, initial_score,
+		insert_candidate, inspect_flake, inspection_from_evaluation, is_project, lock_evaluations,
+		output_entries, output_name_score, pending_hit, ranked_hits, repository_name_score,
+		repository_reference, repository_searches, select_candidates,
 	};
 	use std::collections::BTreeMap;
 
@@ -1703,6 +1718,46 @@ mod tests {
 				target: Some(GitTarget { oid: "abc".into() }),
 			}),
 		}
+	}
+
+	#[test]
+	fn settling_a_hit_keeps_every_evaluated_field() {
+		let evaluated = FlakeHit::evaluated(
+			"owner/repo".into(),
+			None,
+			None,
+			inspection(
+				&["default"],
+				&["nixosModules.default", "homeModules.default"],
+			),
+		);
+		let details = FlakeDetails {
+			repo: evaluated.repo.clone(),
+			repo_url: evaluated.repo_url.clone(),
+			path: evaluated.path.clone(),
+			description: None,
+			stars: 0,
+			topics: Vec::new(),
+			homepage: None,
+			default_branch: "main".into(),
+			pushed_at: None,
+			archived: false,
+			inputs: Vec::new(),
+			outputs: evaluated.outputs.clone(),
+			output_entries: evaluated.output_entries.clone(),
+			packages: evaluated.packages.clone(),
+			system: evaluated.system.clone(),
+			modules: evaluated.modules.clone(),
+			nixos_module: evaluated.nixos_module.clone(),
+			home_manager_module: evaluated.home_manager_module.clone(),
+		};
+		let mut hit = FlakeHit::unevaluated("owner/repo".into(), String::new(), None, None);
+		hit.settle(&details);
+		assert!(hit.evaluated);
+		assert_eq!(hit.outputs, evaluated.outputs);
+		assert_eq!(hit.output_entries, evaluated.output_entries);
+		assert_eq!(hit.nixos_module, evaluated.nixos_module);
+		assert_eq!(hit.home_manager_module, evaluated.home_manager_module);
 	}
 
 	#[tokio::test]

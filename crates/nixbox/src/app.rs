@@ -24,7 +24,8 @@ use nixbox_core::{
 };
 use nixbox_nix::build::BuildEvent;
 use nixbox_nix::flakes::{
-	FlakeDetails, FlakeHit, fetch_flake_details, search_flakes_with_progress,
+	FlakeDetails, FlakeHit, FlakeOverview, fetch_flake_details_with_overview,
+	search_flakes_with_progress,
 };
 use nixbox_nix::options::OptionSet;
 use nixbox_nix::scan::ExternalPackage;
@@ -119,7 +120,10 @@ pub struct NixboxApp {
 	pub flake_input: Entity<InputState>,
 	pub flake_results: Vec<FlakeHit>,
 	pub flake_selected: Option<usize>,
+	/// GitHub's part of the selected flake, shown while Nix evaluates it.
+	pub flake_overview: Option<FlakeOverview>,
 	pub flake_details: Option<FlakeDetails>,
+	pub flake_error: Option<String>,
 	pub flake_picker_open: bool,
 	pub flake_searching: bool,
 	pub flake_detail_loading: bool,
@@ -347,7 +351,9 @@ impl NixboxApp {
 			flake_input,
 			flake_results: Vec::new(),
 			flake_selected: None,
+			flake_overview: None,
 			flake_details: None,
+			flake_error: None,
 			flake_picker_open: false,
 			flake_searching: false,
 			flake_detail_loading: false,
@@ -723,13 +729,15 @@ impl NixboxApp {
 		self.flake_detail_task = None;
 		self.flake_detail_loading = false;
 		self.flake_picker_open = false;
+		// The new results may hold the same flake, which then loads again.
+		self.flake_error = None;
 		let query = self.flake_input.read(cx).value().trim().to_string();
 		if query.is_empty() {
 			self.flake_task = None;
 			self.flake_searching = false;
 			self.flake_results.clear();
 			self.flake_selected = None;
-			self.flake_details = None;
+			self.clear_flake_details();
 			self.set_status("Search GitHub for flakes by content or project name.", cx);
 			return;
 		}
@@ -784,7 +792,7 @@ impl NixboxApp {
 					Err(error) => {
 						this.flake_results.clear();
 						this.flake_selected = None;
-						this.flake_details = None;
+						this.clear_flake_details();
 						this.status = format!("Flake search failed: {error}").into();
 					}
 				}
@@ -793,9 +801,18 @@ impl NixboxApp {
 		}));
 	}
 
+	fn clear_flake_details(&mut self) {
+		self.flake_detail_task = None;
+		self.flake_detail_loading = false;
+		self.flake_overview = None;
+		self.flake_details = None;
+		self.flake_error = None;
+	}
+
 	/// Shows a new ranking of search results. The selection follows its
 	/// repository as the list re-sorts, so details already shown or loading
-	/// stay valid; only a selection that left the list loads new details.
+	/// stay valid; only a selection that left the list, or whose load a new
+	/// query cancelled, loads again.
 	fn show_flake_hits(&mut self, hits: Vec<FlakeHit>, cx: &mut Context<Self>) {
 		let selected = self
 			.flake_selected
@@ -803,11 +820,30 @@ impl NixboxApp {
 			.map(|hit| hit.repo.clone());
 		self.flake_results = hits;
 		match selected.and_then(|repo| self.flake_results.iter().position(|hit| hit.repo == repo)) {
-			Some(index) => self.flake_selected = Some(index),
-			None => {
-				self.flake_details = None;
-				self.select_flake(0, cx);
+			Some(index) => {
+				self.flake_selected = Some(index);
+				if self.flake_details.is_some() {
+					self.settle_selected_flake();
+				} else if !self.flake_detail_loading && self.flake_error.is_none() {
+					self.select_flake(index, cx);
+				}
 			}
+			None => self.select_flake(0, cx),
+		}
+	}
+
+	/// Marks the selected row evaluated once its details are in, since a search
+	/// stops waiting on slow flakes and leaves their rows without outputs.
+	fn settle_selected_flake(&mut self) {
+		let Some(details) = self.flake_details.as_ref() else {
+			return;
+		};
+		if let Some(hit) = self
+			.flake_selected
+			.and_then(|index| self.flake_results.get_mut(index))
+			.filter(|hit| hit.repo == details.repo)
+		{
+			hit.settle(details);
 		}
 	}
 
@@ -815,30 +851,40 @@ impl NixboxApp {
 		self.flake_epoch = self.flake_epoch.wrapping_add(1);
 		self.flake_picker_open = false;
 		self.keyboard.choice = 0;
+		self.clear_flake_details();
 		let Some(hit) = self.flake_results.get(index).cloned() else {
 			self.flake_selected = None;
 			return;
 		};
 		self.flake_selected = Some(index);
-		self.flake_details = None;
 		self.flake_detail_loading = true;
 		let epoch = self.flake_epoch;
 		let runtime = self.runtime.clone();
-		let repo = hit.repo.clone();
 		self.flake_detail_task = Some(cx.spawn(async move |this, cx| {
-			let job = runtime.spawn(async move { fetch_flake_details(&hit).await });
+			let (overview_tx, overview_rx) = tokio::sync::oneshot::channel();
+			let job = runtime.spawn(async move {
+				fetch_flake_details_with_overview(&hit, move |overview| {
+					let _ = overview_tx.send(overview);
+				})
+				.await
+			});
 			let _abort = AbortOnDrop(job.abort_handle());
+			if let Ok(overview) = overview_rx.await {
+				let _ = this.update(cx, |this, cx| {
+					if epoch == this.flake_epoch {
+						this.flake_overview = Some(overview);
+						cx.notify();
+					}
+				});
+			}
 			let result = match job.await {
-				Ok(result) => result.map_err(|error| error.to_string()),
+				Ok(result) => result.map_err(|error| format!("{error:#}")),
 				Err(error) => Err(error.to_string()),
 			};
 			let _ = this.update(cx, |this, cx| {
-				// Results re-sort while a search streams in, so the selection
-				// is matched by repository rather than by row.
-				let selected = this
-					.flake_selected
-					.and_then(|index| this.flake_results.get(index));
-				if epoch != this.flake_epoch || selected.map(|hit| &hit.repo) != Some(&repo) {
+				// Every new selection or query bumps the epoch, so this is
+				// still the selected repository wherever its row moved.
+				if epoch != this.flake_epoch {
 					return;
 				}
 				this.flake_detail_loading = false;
@@ -850,8 +896,13 @@ impl NixboxApp {
 									> 1;
 						}
 						this.flake_details = Some(details);
+						this.settle_selected_flake();
 					}
-					Err(error) => this.status = format!("Flake details failed: {error}").into(),
+					Err(error) => {
+						this.flake_picker_open = false;
+						this.status = "Flake details failed.".into();
+						this.flake_error = Some(error);
+					}
 				}
 				cx.notify();
 			});
@@ -860,8 +911,22 @@ impl NixboxApp {
 	}
 
 	pub fn open_flake(&mut self, index: usize, cx: &mut Context<Self>) {
-		self.select_flake(index, cx);
-		self.flake_picker_open = self.flake_selected.is_some();
+		// Reopening the selected flake keeps what is already on screen.
+		if self.flake_selected != Some(index)
+			|| (self.flake_details.is_none() && !self.flake_detail_loading)
+		{
+			self.select_flake(index, cx);
+		}
+		self.keyboard.choice = 0;
+		// While details load, the picker stands open until the number of
+		// choices is known.
+		let target = self.session.engine.config.target;
+		self.flake_picker_open = self.flake_selected.is_some()
+			&& self
+				.flake_details
+				.as_ref()
+				.is_none_or(|details| flake_choices(details, target).len() > 1);
+		cx.notify();
 	}
 
 	pub fn install_flake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1634,7 +1699,7 @@ pub(crate) mod tests {
 	use nixbox_core::vcs::{Backend, Repository};
 	use nixbox_core::{Engine, Op, Session};
 	use nixbox_nix::build::BuildEvent;
-	use nixbox_nix::flakes::{FlakeDetails, FlakePackage};
+	use nixbox_nix::flakes::{FlakeDetails, FlakeHit, FlakePackage};
 	use nixbox_nix::manifest::Manifest;
 	use nixbox_nix::nix_log::NixLog;
 	use nixbox_nix::search::SearchHit;
@@ -1705,6 +1770,52 @@ pub(crate) mod tests {
 			std::path::PathBuf::from("/etc/nixos")
 		);
 		assert_eq!(expand_home("~other"), std::path::PathBuf::from("~other"));
+	}
+
+	#[gpui_kit::test]
+	async fn a_flake_reloads_after_a_new_query_and_one_choice_opens_no_picker(
+		cx: &mut TestAppContext,
+	) {
+		let (app, _handle, _runtime) = open_default(cx);
+		let hit = || FlakeHit::unevaluated("owner/repo".into(), String::new(), None, None);
+		app.update(cx, |app, cx| {
+			app.show_flake_hits(vec![hit()], cx);
+			assert!(app.flake_detail_loading);
+
+			// A new query cancels the load; the same row in its results restarts it.
+			app.flake_detail_loading = false;
+			app.show_flake_hits(vec![hit()], cx);
+			assert!(app.flake_detail_loading);
+
+			app.flake_detail_loading = false;
+			app.flake_details = Some(FlakeDetails {
+				repo: "owner/repo".into(),
+				repo_url: String::new(),
+				path: "flake.nix".into(),
+				description: None,
+				stars: 0,
+				topics: Vec::new(),
+				homepage: None,
+				default_branch: "main".into(),
+				pushed_at: None,
+				archived: false,
+				inputs: Vec::new(),
+				outputs: Vec::new(),
+				output_entries: Vec::new(),
+				system: "x86_64-linux".into(),
+				packages: vec![FlakePackage {
+					attr: "default".into(),
+					name: "pkg".into(),
+					version: String::new(),
+				}],
+				modules: Vec::new(),
+				nixos_module: None,
+				home_manager_module: None,
+			});
+			app.open_flake(0, cx);
+			assert!(app.flake_details.is_some());
+			assert!(!app.flake_picker_open);
+		});
 	}
 
 	#[gpui_kit::test]
