@@ -1,4 +1,4 @@
-//! The configuration migration page under Settings > Experimental.
+//! The configuration migration page under Settings.
 //!
 //! Opening the page plans a migration of the selected target's main file in
 //! the background and shows the plan's tree. The first two rows verify the

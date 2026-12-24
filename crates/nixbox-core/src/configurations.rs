@@ -96,6 +96,16 @@ impl Engine {
 		match Self::with_config(config.clone()) {
 			Ok(engine) => Ok(engine),
 			Err(error) => {
+				// With migration on, a failed upgrade still opens the app so
+				// the preview can show what is in the way.
+				if config.config_migration
+					&& Self::resolve_config(config.clone())
+						.is_ok_and(|resolved| crate::config_migration::pending(&resolved))
+					&& let Ok(mut engine) = Self::open(config.clone(), false)
+				{
+					engine.upgrade_error = Some(format!("{error:#}"));
+					return Ok(engine);
+				}
 				if !config.dendritic_detection
 					|| Layout::inspect(&config.config_root())?.is_none()
 					|| Layout::select_output(

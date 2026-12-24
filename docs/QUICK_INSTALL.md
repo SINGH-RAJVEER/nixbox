@@ -4,7 +4,7 @@ Quick install makes package changes available without rebuilding the configurati
 
 The GUI, the TUI, and `nixbox-cli` behave the same way and share what they record, so a quick install made in one is synced by any of them.
 
-Quick install is experimental: its behaviour may change or it may be removed. It is off by default. Turn it on with the **Quick install** switch under Settings > Experimental in the GUI, the `Quick install` option on the `Experimental` page of the TUI settings menu, or `nixbox-cli config set quick-install true`. The setting is saved as `quick_install` in `settings.json`.
+Quick install is on by default. Turn it off, or back on, with the **Quick install** switch under Settings > Nix configuration in the GUI, the `Quick install` row of the TUI settings menu, or `nixbox-cli config set quick-install false`. The setting is saved as `quick_install` in `settings.json`. An explicit `false` saved there is kept across upgrades.
 
 ## What runs without a rebuild
 
