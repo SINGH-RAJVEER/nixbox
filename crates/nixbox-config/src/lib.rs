@@ -575,6 +575,31 @@ pub fn default_config_dir() -> PathBuf {
 	}
 }
 
+/// One-off adjustments to a single rebuild.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunOptions {
+	/// Build locally when a binary cache cannot be reached
+	/// (`--option fallback true`).
+	pub fallback: bool,
+	/// Time to wait before retrying a transient failure.
+	pub retry_delay: std::time::Duration,
+	/// Only check the configuration instead of switching to it.
+	pub check: Option<CheckLevel>,
+	/// Have Home Manager move files in its way aside with this extension.
+	pub backup_extension: Option<String>,
+	/// Delete old generations and unreferenced store paths first.
+	pub collect_garbage: bool,
+}
+
+/// How far a check-only rebuild goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckLevel {
+	/// Evaluate the configuration.
+	Evaluate,
+	/// Build it, without activating anything.
+	Build,
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -711,29 +736,4 @@ mod tests {
 			PathBuf::from("/tmp/configuration.nix")
 		);
 	}
-}
-
-/// One-off adjustments to a single rebuild.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RunOptions {
-	/// Build locally when a binary cache cannot be reached
-	/// (`--option fallback true`).
-	pub fallback: bool,
-	/// Time to wait before retrying a transient failure.
-	pub retry_delay: std::time::Duration,
-	/// Only check the configuration instead of switching to it.
-	pub check: Option<CheckLevel>,
-	/// Have Home Manager move files in its way aside with this extension.
-	pub backup_extension: Option<String>,
-	/// Delete old generations and unreferenced store paths first.
-	pub collect_garbage: bool,
-}
-
-/// How far a check-only rebuild goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckLevel {
-	/// Evaluate the configuration.
-	Evaluate,
-	/// Build it, without activating anything.
-	Build,
 }
