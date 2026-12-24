@@ -172,11 +172,9 @@ with subtest("a package absent from the original evaluation blocks both upgrades
 	upgrade_write("home.nix", original_home)
 
 with subtest("a verified preview leaves the legacy files in place"):
-	upgrade("config set config-migration true")
 	preview = json.loads(upgrade("--target home-manager config migrate --dry-run --verify --json"))
 	assert preview["verification"]["identical"], preview
 	assert upgrade_read("nixbox-home-packages.nix") == original_packages
-	upgrade("config set config-migration false")
 
 with subtest("opening the application folds the old modules into the main files"):
 	upgrade("list --all")
