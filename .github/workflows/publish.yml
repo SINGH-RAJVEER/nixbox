@@ -27,12 +27,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Enable KVM for Nix builders
         run: |
           test -c /dev/kvm
           sudo chmod 0666 /dev/kvm
-      - uses: cachix/install-nix-action@3c6342b75005b9cc7c7d4069c3e9179247c89012 # v31
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel kvm
@@ -49,8 +49,8 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
       display_version: ${{ steps.version.outputs.display_version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Select version
         id: version
         env:
@@ -81,9 +81,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Test release versioning
         run: uv run --no-project python -m unittest discover -s scripts -p 'test_*.py'
       - name: Apply release version
@@ -92,29 +92,27 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - uses: ./.github/actions/devenv
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Install test tools
-        uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,jj-cli@0.45.1
+          cmd-format: devenv shell -- {0}
 
       - name: Check formatting
+        shell: devenv shell bash -- -euo pipefail {0}
         run: cargo fmt --all --check
 
       - name: Lint
+        shell: devenv shell bash -- -euo pipefail {0}
         run: cargo clippy --workspace --exclude nixbox --all-targets --locked -- -D warnings
 
       - name: Test
+        shell: devenv shell bash -- -euo pipefail {0}
         run: cargo nextest run --workspace --exclude nixbox --locked
 
       - name: Check both terminal binaries
+        shell: devenv shell bash -- -euo pipefail {0}
         env:
           DISPLAY_VERSION: ${{ needs.prepare.outputs.display_version }}
         run: |
@@ -141,6 +139,7 @@ jobs:
           grep -q 'Usage: nixbox-cli' <<<"$bare"
 
       - name: Check dependency-free GUI launcher
+        shell: devenv shell bash -- -euo pipefail {0}
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -169,36 +168,24 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
 
-      - name: Install the graphics stack
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev \
-            libx11-xcb-dev libxcb1-dev libvulkan-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - uses: ./.github/actions/devenv
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          cmd-format: devenv shell -- {0}
 
       - name: Lint and test
+        shell: devenv shell bash -- -euo pipefail {0}
         run: |
           cargo clippy -p nixbox --features native --all-targets --locked -- -D warnings
           cargo nextest run -p nixbox --features native --locked
@@ -210,9 +197,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
@@ -220,7 +207,7 @@ jobs:
         run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
 
       - name: Install Nix
-        uses: cachix/install-nix-action@3c6342b75005b9cc7c7d4069c3e9179247c89012 # v31
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: Check package build limits
         run: nix build --no-link --print-build-logs --max-jobs 1 --cores 2 .#checks.x86_64-linux.build-jobs .#checks.x86_64-linux.release-channels
@@ -245,17 +232,17 @@ jobs:
     env:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
       - name: Install Nix
-        uses: cachix/install-nix-action@3c6342b75005b9cc7c7d4069c3e9179247c89012 # v31
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Use the NixBox binary cache
-        uses: cachix/cachix-action@v16
+        uses: cachix/cachix-action@v18
         with:
           name: nixbox
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -294,29 +281,24 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
 
-      - name: Install the graphics stack
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev \
-            libx11-xcb-dev libxcb1-dev libvulkan-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/devenv
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          cmd-format: devenv shell -- {0}
 
       - name: Verify workspace
+        shell: devenv shell bash -- -euo pipefail {0}
         run: cargo check --workspace --locked
 
       - name: Tag matching flake release
@@ -354,6 +336,7 @@ jobs:
           fi
 
       - name: Publish crates
+        shell: devenv shell bash -- -euo pipefail {0}
         if: steps.release_ref.outputs.publish == 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
