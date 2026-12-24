@@ -135,7 +135,7 @@ See [Configuration migration](MANAGED_FILES.md#configuration-migration) for supp
 
 | Command | Purpose |
 | --- | --- |
-| `nixbox-cli flake search <query>` | Search GitHub for flakes. Requires `gh auth login`. |
+| `nixbox-cli flake search <query>` | Search GitHub for flakes, falling back to the OmniFlake index when nothing matches. Requires `gh auth login`. |
 | `nixbox-cli flake info <owner/repo>` | List evaluated package and module paths plus other top-level output families; `--json` includes `available_outputs` and `installable_outputs`. |
 | `nixbox-cli flake list` | List the flake modules and packages NixBox manages for the active target. `--json` prints `repo`, `kind` (`module` or `package`), and `output` for each. |
 | `nixbox-cli flake add <owner/repo> [--output <path>]` | Add the flake as an input and wire an output into your configuration. `--output` selects an exact path from `flake info` and allows adding another output from the same repository. |

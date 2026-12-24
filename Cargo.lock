@@ -4670,6 +4670,7 @@ name = "nixbox-nix"
 version = "0.5.4"
 dependencies = [
  "anyhow",
+ "directories",
  "libc",
  "nixbox-config",
  "rnix",
